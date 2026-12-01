@@ -47,8 +47,9 @@ export function getDb() {
         // WBS Hierarchical migrations
         try { db.exec("ALTER TABLE wbs_components ADD COLUMN subtasks TEXT DEFAULT '[]'"); } catch (_) {}
         try { db.exec("ALTER TABLE wbs_components ADD COLUMN is_hours_overridden INTEGER DEFAULT 0"); } catch (_) {}
-        // Idempotent scope ingestion deduplication keys
+        // Idempotent scope ingestion deduplication keys & traceability
         try { db.exec("ALTER TABLE wbs_components ADD COLUMN scope_source_key TEXT"); } catch (_) {}
+        try { db.exec("ALTER TABLE wbs_components ADD COLUMN source_requirement_ids TEXT DEFAULT '[]'"); } catch (_) {}
         try { db.exec("ALTER TABLE assumptions ADD COLUMN scope_source_key TEXT"); } catch (_) {}
 
         // Tax configuration for commercials

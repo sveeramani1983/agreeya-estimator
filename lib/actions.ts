@@ -186,6 +186,21 @@ export async function getProjectStats() {
   }
 }
 
+function parseSourceRequirementIds(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+      }
+    } catch {}
+  }
+  return [];
+}
+
 export async function getWBSComponents(projectId: string) {
   try {
     const db = getDb();
@@ -193,7 +208,8 @@ export async function getWBSComponents(projectId: string) {
     return rows.map(r => ({
       ...r,
       subtasks: r.subtasks ? JSON.parse(r.subtasks) : [],
-      is_hours_overridden: !!r.is_hours_overridden
+      is_hours_overridden: !!r.is_hours_overridden,
+      source_requirement_ids: parseSourceRequirementIds(r.source_requirement_ids),
     })) as WBSComponent[];
   } catch (error) {
     console.error("Failed to fetch WBS components:", error);
@@ -279,8 +295,8 @@ export async function updateWBSComponents(projectId: string, components: WBSComp
         INSERT INTO wbs_components (
           id, project_id, category, component_name, description, 
           complexity, story_points, base_hours, confidence_level, 
-          notes, sort_order, subtasks, is_hours_overridden, scope_source_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          notes, sort_order, subtasks, is_hours_overridden, scope_source_key, source_requirement_ids
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const item of items) {
         insert.run(
@@ -289,7 +305,8 @@ export async function updateWBSComponents(projectId: string, components: WBSComp
           item.base_hours, item.confidence_level, item.notes, item.sort_order,
           JSON.stringify(item.subtasks || []),
           item.is_hours_overridden ? 1 : 0,
-          item.scope_source_key ?? null
+          item.scope_source_key ?? null,
+          JSON.stringify(item.source_requirement_ids || [])
         );
       }
     });
@@ -1006,8 +1023,8 @@ export async function duplicateProject(id: string) {
         INSERT INTO wbs_components (
           id, project_id, category, component_name, description,
           complexity, story_points, base_hours, confidence_level,
-          notes, sort_order, subtasks, is_hours_overridden
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          notes, sort_order, subtasks, is_hours_overridden, scope_source_key, source_requirement_ids
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const row of wbsRows) {
         insertWbs.run(
@@ -1015,7 +1032,11 @@ export async function duplicateProject(id: string) {
           row.complexity, row.story_points, row.base_hours, row.confidence_level,
           row.notes, row.sort_order,
           row.subtasks || '[]',
-          row.is_hours_overridden ? 1 : 0
+          row.is_hours_overridden ? 1 : 0,
+          row.scope_source_key ?? null,
+          typeof row.source_requirement_ids === "string"
+            ? row.source_requirement_ids
+            : JSON.stringify(row.source_requirement_ids || [])
         );
       }
 
@@ -1226,8 +1247,8 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
         INSERT INTO wbs_components (
           id, project_id, category, component_name, description, 
           complexity, story_points, base_hours, confidence_level, 
-          notes, sort_order, subtasks, is_hours_overridden
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          notes, sort_order, subtasks, is_hours_overridden, scope_source_key, source_requirement_ids
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const c of (snapshot.wbsComponents || [])) {
         iWBS.run(
@@ -1235,7 +1256,11 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
           c.complexity, c.story_points, c.base_hours, c.confidence_level, 
           c.notes, c.sort_order,
           c.subtasks ? JSON.stringify(c.subtasks) : '[]',
-          c.is_hours_overridden ? 1 : 0
+          c.is_hours_overridden ? 1 : 0,
+          c.scope_source_key ?? null,
+          typeof c.source_requirement_ids === "string"
+            ? c.source_requirement_ids
+            : JSON.stringify(c.source_requirement_ids || [])
         );
       }
 
@@ -1286,9 +1311,11 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
       }
     })();
 
-    for (const seg of ["", "/estimate", "/overhead", "/resources", "/commercials", "/versions"]) {
-      revalidatePath(`/projects/${projectId}${seg}`);
-    }
+    try {
+      for (const seg of ["", "/estimate", "/overhead", "/resources", "/commercials", "/versions"]) {
+        revalidatePath(`/projects/${projectId}${seg}`);
+      }
+    } catch {}
     return { success: true };
   } catch (error) {
     console.error("Failed to restore estimate version:", error);
@@ -1524,6 +1551,7 @@ export interface SuggestedWBSComponent {
   storyPoints: number
   baseHours: number
   confidence: 'high' | 'medium' | 'low' | 'spike'
+  sourceRequirementIds?: string[]
   rationale: string
   source?: 'library' | 'custom'
   libraryComponentId?: string | null
@@ -1740,8 +1768,14 @@ export async function acceptScopeAndPopulateEstimate(
       INSERT INTO wbs_components (
         id, project_id, category, component_name,
         description, complexity, story_points,
-        base_hours, confidence_level, notes, sort_order, scope_source_key
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        base_hours, confidence_level, notes, sort_order, scope_source_key, source_requirement_ids
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+
+    const updateEmptyTraceability = db.prepare(`
+      UPDATE wbs_components
+      SET source_requirement_ids = ?, notes = ?
+      WHERE id = ?
     `)
 
     const findLibById = db.prepare(
@@ -1768,21 +1802,34 @@ export async function acceptScopeAndPopulateEstimate(
     db.transaction(() => {
       // Load existing project WBS keys & normalized fallback keys (preserving manual rows)
       const existingWbs = db.prepare(
-        "SELECT category, component_name, scope_source_key, sort_order FROM wbs_components WHERE project_id = ?"
+        "SELECT id, category, component_name, scope_source_key, sort_order, source_requirement_ids, notes FROM wbs_components WHERE project_id = ?"
       ).all(projectId) as Array<{
+        id: string
         category: string | null
         component_name: string
         scope_source_key: string | null
         sort_order: number | null
+        source_requirement_ids: string | null
+        notes: string | null
       }>
 
-      const existingWbsSourceKeys = new Set<string>()
-      const existingWbsFallbackKeys = new Set<string>()
+      type ExistingWbsEntry = {
+        id: string
+        sourceReqIds: string[]
+        notes: string | null
+      }
+      const existingWbsBySourceKey = new Map<string, ExistingWbsEntry>()
+      const existingWbsByFallbackKey = new Map<string, ExistingWbsEntry>()
       let nextWbsOrder = 0
 
       for (const row of existingWbs) {
-        if (row.scope_source_key) existingWbsSourceKeys.add(row.scope_source_key)
-        existingWbsFallbackKeys.add(buildWbsFallbackKey(row.category || "Other", row.component_name))
+        const entry: ExistingWbsEntry = {
+          id: row.id,
+          sourceReqIds: parseSourceRequirementIds(row.source_requirement_ids),
+          notes: row.notes,
+        }
+        if (row.scope_source_key) existingWbsBySourceKey.set(row.scope_source_key, entry)
+        existingWbsByFallbackKey.set(buildWbsFallbackKey(row.category || "Other", row.component_name), entry)
         if ((row.sort_order ?? 0) > nextWbsOrder) nextWbsOrder = row.sort_order ?? 0
       }
 
@@ -1821,19 +1868,40 @@ export async function acceptScopeAndPopulateEstimate(
             ? comp.confidence
             : "medium"
 
+        const reqIds = Array.isArray(comp.sourceRequirementIds)
+          ? Array.from(new Set(comp.sourceRequirementIds.map((id) => id.trim()).filter(Boolean)))
+          : []
+        const rationaleText = comp.rationale ? comp.rationale.trim() : null
+
         const sourceKey = matchedLib
           ? `lib:${matchedLib.id}`
           : `custom:${normalizeScopeText(rawCategory)}::${normalizeScopeText(componentName)}`
         const fallbackKey = buildWbsFallbackKey(rawCategory, componentName)
 
-        if (existingWbsSourceKeys.has(sourceKey) || existingWbsFallbackKeys.has(fallbackKey)) {
-          skipped.components += 1
+        const existingEntry =
+          existingWbsBySourceKey.get(sourceKey) ?? existingWbsByFallbackKey.get(fallbackKey)
+
+        if (existingEntry) {
+          // Fill ONLY currently empty traceability fields; never overwrite manual estimator edits
+          const needsReqIds = existingEntry.sourceReqIds.length === 0 && reqIds.length > 0
+          const needsNotes = (!existingEntry.notes || !existingEntry.notes.trim()) && Boolean(rationaleText)
+          if (needsReqIds || needsNotes) {
+            const nextReqIds = needsReqIds ? reqIds : existingEntry.sourceReqIds
+            const nextNotes = needsNotes ? rationaleText : existingEntry.notes
+            updateEmptyTraceability.run(JSON.stringify(nextReqIds), nextNotes, existingEntry.id)
+            existingEntry.sourceReqIds = nextReqIds
+            existingEntry.notes = nextNotes
+            updated.components += 1
+          } else {
+            skipped.components += 1
+          }
           continue
         }
 
         nextWbsOrder += 1
+        const newWbsId = uuidv4()
         insertWbs.run(
-          uuidv4(),
+          newWbsId,
           projectId,
           rawCategory,
           componentName,
@@ -1842,13 +1910,19 @@ export async function acceptScopeAndPopulateEstimate(
           storyPoints,
           baseHours,
           confidence,
-          comp.rationale || null,
+          rationaleText,
           nextWbsOrder,
-          sourceKey
+          sourceKey,
+          JSON.stringify(reqIds)
         )
 
-        existingWbsSourceKeys.add(sourceKey)
-        existingWbsFallbackKeys.add(fallbackKey)
+        const newEntry: ExistingWbsEntry = {
+          id: newWbsId,
+          sourceReqIds: reqIds,
+          notes: rationaleText,
+        }
+        existingWbsBySourceKey.set(sourceKey, newEntry)
+        existingWbsByFallbackKey.set(fallbackKey, newEntry)
         inserted.components += 1
 
         if (matchedLib) {

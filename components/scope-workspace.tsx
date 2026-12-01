@@ -209,6 +209,7 @@ export function ScopeWorkspace({
   const [analyzing, setAnalyzing] = useState(false)
   const [loadingMsg, setLoadingMsg] = useState(0)
   const [activeResultTab, setActiveResultTab] = useState("wbs")
+  const [focusedRequirementId, setFocusedRequirementId] = useState<string | null>(null)
   const [isDragging, setIsDragging] = useState(false)
 
   // Selection states for one-click populate
@@ -224,6 +225,27 @@ export function ScopeWorkspace({
   const currentSelectionSignature = `${analyzedAt || ""}|${[...selectedWBSIndices].sort((a, b) => a - b).join(",")}|${[...selectedRiskIndices].sort((a, b) => a - b).join(",")}|${[...selectedQuestionIndices].sort((a, b) => a - b).join(",")}`
   const isCurrentSelectionAccepted = acceptedSignature !== null && acceptedSignature === currentSelectionSignature
 
+  // Scroll to focused requirement when navigating from a traceability badge
+  useEffect(() => {
+    if (activeResultTab === "requirements" && focusedRequirementId) {
+      const timer = setTimeout(() => {
+        const el = document.getElementById(`scope-req-${focusedRequirementId}`)
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" })
+        }
+      }, 60)
+      return () => clearTimeout(timer)
+    }
+  }, [activeResultTab, focusedRequirementId])
+
+  const requirementsById = new Map(
+    (analysis?.requirements || []).map((req) => [req.id, req])
+  )
+
+  const handleFocusRequirement = (reqId: string) => {
+    setFocusedRequirementId(reqId)
+    setActiveResultTab("requirements")
+  }
   // Select all items by default whenever analysis is loaded
   useEffect(() => {
     if (analysis) {
@@ -792,6 +814,40 @@ export function ScopeWorkspace({
                               {comp.description && (
                                 <p className="text-[11px] text-muted-foreground line-clamp-1">{comp.description}</p>
                               )}
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                {comp.sourceRequirementIds && comp.sourceRequirementIds.length > 0 ? (
+                                  comp.sourceRequirementIds.map((reqId) => {
+                                    const req = requirementsById.get(reqId)
+                                    return (
+                                      <button
+                                        key={reqId}
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          handleFocusRequirement(reqId)
+                                        }}
+                                        title={
+                                          req
+                                            ? `${req.id}: ${req.title}${req.description ? ` — ${req.description}` : ""}`
+                                            : reqId
+                                        }
+                                        className="inline-flex items-center rounded border border-blue-800/60 bg-blue-950/40 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-blue-300 hover:bg-blue-900/60 hover:text-white transition-colors"
+                                      >
+                                        {reqId}
+                                      </button>
+                                    )
+                                  })
+                                ) : (
+                                  <span className="inline-flex items-center rounded border border-[#1E2D45] bg-[#0D1526] px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                    Cross-cutting technical need.
+                                  </span>
+                                )}
+                              </div>
+                              {comp.rationale && (
+                                <p className="mt-1 text-[11px] text-slate-300/90 leading-snug line-clamp-2">
+                                  {comp.rationale}
+                                </p>
+                              )}
                             </TableCell>
                             <TableCell className="text-muted-foreground">{comp.category || "General"}</TableCell>
                             <TableCell>
@@ -929,7 +985,12 @@ export function ScopeWorkspace({
                   {analysis.requirements?.map((req) => (
                     <div
                       key={req.id}
-                      className="p-3.5 rounded-xl border border-[#1E2D45] bg-[#111827] space-y-1.5"
+                      id={`scope-req-${req.id}`}
+                      className={`p-3.5 rounded-xl border bg-[#111827] space-y-1.5 transition-all ${
+                        focusedRequirementId === req.id
+                          ? "border-primary ring-1 ring-primary/60 bg-primary/5"
+                          : "border-[#1E2D45]"
+                      }`}
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">

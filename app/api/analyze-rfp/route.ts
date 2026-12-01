@@ -154,6 +154,7 @@ Analyze the following RFP and return a JSON response with this exact structure:
       "storyPoints": 5,
       "baseHours": 20,
       "confidence": "high|medium|low|spike",
+      "sourceRequirementIds": ["REQ-001"],
       "rationale": "string"
     }
   ],
@@ -183,6 +184,10 @@ Rules:
      - Use only allowed categories: Frontend, Backend, Integration, Data/Analytics, Infrastructure, Security, Mobile, User Story, Other (use "Data/Analytics", never "Data").
      - Use only Fibonacci storyPoints: 1, 2, 3, 5, 8, 13, 21 (or 0 for spike).
      - Align complexity, storyPoints, and baseHours with the estimator rules (1 SP = 4 hours): Simple = 2 SP / 8 baseHours, Medium = 5 SP / 20 baseHours, Complex = 13 SP / 52 baseHours, Very Complex (very_complex) = 21 SP / 84 baseHours, Spike = 0 SP / 0 baseHours (with confidence = "spike").
+  5. Traceability:
+     - Every suggestedWBS component MUST include "sourceRequirementIds" referencing one or more exact requirement "id" values (e.g. "REQ-001") from the "requirements" array above.
+     - Only use requirement IDs that actually appear in "requirements"; never invent requirement IDs.
+     - If a legitimate cross-cutting component cannot be tied to a single requirement, set "sourceRequirementIds": [] and explicitly label "rationale" as a cross-cutting technical need.
 - Identify at least 3 red flags if any exist
 - Generate at least 5 clarifying questions
 
@@ -191,8 +196,55 @@ ${text}
 `
 }
 
-function reconcileSuggestedWBS(rawWbs: any[], libraryItems: LibraryComponentRow[]) {
+const MAX_RATIONALE_LENGTH = 500
+
+function normalizeTraceability(
+  raw: any,
+  validReqIdMap: Map<string, string>
+): { sourceRequirementIds: string[]; rationale: string } {
+  const rawList = Array.isArray(raw?.sourceRequirementIds) ? raw.sourceRequirementIds : []
+  const seen = new Set<string>()
+  const sourceRequirementIds: string[] = []
+
+  for (const entry of rawList) {
+    if (typeof entry !== "string") continue
+    const trimmed = entry.trim()
+    if (!trimmed) continue
+    const canonical = validReqIdMap.get(trimmed.toUpperCase())
+    if (!canonical || seen.has(canonical)) continue
+    seen.add(canonical)
+    sourceRequirementIds.push(canonical)
+  }
+
+  let rationale =
+    typeof raw?.rationale === "string"
+      ? raw.rationale.trim().replace(/\s+/g, " ").slice(0, MAX_RATIONALE_LENGTH)
+      : ""
+
+  if (sourceRequirementIds.length === 0 && !rationale) {
+    rationale = "Cross-cutting technical need."
+  }
+
+  return { sourceRequirementIds, rationale }
+}
+
+export function reconcileSuggestedWBS(
+  rawWbs: any[],
+  libraryItems: LibraryComponentRow[],
+  rawRequirements?: any[]
+) {
   if (!Array.isArray(rawWbs)) return []
+
+  const validReqIdMap = new Map<string, string>()
+  if (Array.isArray(rawRequirements)) {
+    for (const req of rawRequirements) {
+      if (typeof req?.id !== "string") continue
+      const trimmed = req.id.trim()
+      if (/^REQ-\d+$/i.test(trimmed)) {
+        validReqIdMap.set(trimmed.toUpperCase(), trimmed)
+      }
+    }
+  }
 
   const libById = new Map<string, LibraryComponentRow>()
   const libByName = new Map<string, LibraryComponentRow>()
@@ -211,6 +263,7 @@ function reconcileSuggestedWBS(rawWbs: any[], libraryItems: LibraryComponentRow[
       (candidateName ? libByName.get(candidateName) : undefined)
 
     const validConfidences = new Set(["high", "medium", "low", "spike"])
+    const { sourceRequirementIds, rationale } = normalizeTraceability(raw, validReqIdMap)
 
     if (matchedLib) {
       const libComplexity = matchedLib.complexity || "medium"
@@ -231,7 +284,8 @@ function reconcileSuggestedWBS(rawWbs: any[], libraryItems: LibraryComponentRow[
         storyPoints: matchedLib.story_points,
         baseHours: matchedLib.base_hours,
         confidence,
-        rationale: typeof raw?.rationale === "string" ? raw.rationale : "",
+        sourceRequirementIds,
+        rationale,
       }
     }
 
@@ -281,7 +335,8 @@ function reconcileSuggestedWBS(rawWbs: any[], libraryItems: LibraryComponentRow[
       storyPoints,
       baseHours,
       confidence,
-      rationale: typeof raw?.rationale === "string" ? raw.rationale : "",
+      sourceRequirementIds,
+      rationale,
     }
   })
 }
@@ -502,7 +557,11 @@ export async function POST(request: Request) {
     }
 
     if (analysis && Array.isArray(analysis.suggestedWBS)) {
-      analysis.suggestedWBS = reconcileSuggestedWBS(analysis.suggestedWBS, libraryItems)
+      analysis.suggestedWBS = reconcileSuggestedWBS(
+        analysis.suggestedWBS,
+        libraryItems,
+        analysis.requirements
+      )
     }
 
     const sourceText = rawPastedText !== null

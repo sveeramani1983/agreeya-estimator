@@ -137,6 +137,7 @@ export interface WBSComponent {
   subtasks?: WBSSubtask[];
   is_hours_overridden?: boolean;
   scope_source_key?: string | null;
+  source_requirement_ids?: string[];
 }
 
 export interface CustomOverhead {
