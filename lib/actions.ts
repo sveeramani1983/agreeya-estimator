@@ -574,7 +574,7 @@ export async function applyStaffingPlan(
     });
 
     transaction();
-    revalidatePath(`/projects/${projectId}/resources`);
+    try { revalidatePath(`/projects/${projectId}/resources`); } catch {}
     return { success: true };
   } catch (error) {
     console.error("Failed to apply staffing plan:", error);

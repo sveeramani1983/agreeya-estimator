@@ -27,6 +27,9 @@ import { ResourceRecommendationData } from "@/app/api/projects/[id]/ai-recommend
 interface ResourceAIPanelProps {
   projectId: string
   totalEstimatedHours: number
+  hasAuthoritativeDuration: boolean
+  durationValue: number
+  durationUnit: "weeks" | "months"
   timelineStart: string
   effectiveTimelineEnd: string
   rateCardCount: number
@@ -38,6 +41,9 @@ type PanelState = "loading" | "paused" | "ready" | "error" | "applied" | "dismis
 export function ResourceAIPanel({
   projectId,
   totalEstimatedHours,
+  hasAuthoritativeDuration,
+  durationValue,
+  durationUnit,
   timelineStart,
   effectiveTimelineEnd,
   rateCardCount,
@@ -71,14 +77,14 @@ export function ResourceAIPanel({
         return
       }
 
-      if (!timelineStart || !effectiveTimelineEnd || effectiveTimelineEnd <= timelineStart) {
+      if (!hasAuthoritativeDuration) {
         setState("paused")
         setPauseReason("missing_timeline")
         setPauseMessage(
-          "Project timeline (start date and duration or end date) is not configured. Staffing AI requires a project duration to schedule role allocations across delivery periods."
+          "AI staffing requires an accepted project duration. Accept the AI-recommended duration above (or apply a timeline below) to generate a staffing plan."
         )
         setActionUrl("")
-        setActionLabel("Configure Timeline Above")
+        setActionLabel("Accept Project Duration Above")
         return
       }
 
@@ -146,7 +152,7 @@ export function ResourceAIPanel({
         setIsRegenerating(false)
       }
     },
-    [projectId, totalEstimatedHours, timelineStart, effectiveTimelineEnd, rateCardCount]
+    [projectId, totalEstimatedHours, hasAuthoritativeDuration, durationValue, durationUnit, timelineStart, effectiveTimelineEnd, rateCardCount]
   )
 
   useEffect(() => {
@@ -187,7 +193,7 @@ export function ResourceAIPanel({
                   {pauseReason === "timeline_capacity_constrained"
                     ? "Timeline Capacity Constraint — Duration Too Compressed"
                     : pauseReason === "missing_timeline"
-                    ? "Timeline Configuration Required for Staffing"
+                    ? "AI staffing requires an accepted project duration"
                     : pauseReason === "empty_rate_card"
                     ? "Rate Card Roles Required"
                     : "Estimate & Overhead Required First"}
@@ -207,8 +213,8 @@ export function ResourceAIPanel({
                 ) : (
                   <span className="inline-flex items-center text-xs text-amber-400 font-medium">
                     {pauseReason === "timeline_capacity_constrained"
-                      ? "👉 Extend the project end date or duration in the Timeline card above to create an achievable staffing plan."
-                      : "👉 Set your start date and duration in the Timeline bar above to activate staffing recommendations."}
+                      ? "👉 Extend the project end date or duration in the Timeline card below to create an achievable staffing plan."
+                      : "👉 Accept the AI-recommended duration above (start date is optional) to automatically generate your staffing plan."}
                   </span>
                 )}
               </div>

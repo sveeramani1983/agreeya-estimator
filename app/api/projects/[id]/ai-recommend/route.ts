@@ -8,6 +8,12 @@ import {
 } from "@/lib/actions"
 import { getClientIntelligence } from "@/lib/intelligence"
 import { RateCardItem, TriggerType } from "@/lib/types"
+import {
+  buildDurationContextHash,
+  normalizeDurationRecommendation,
+  type DurationRecommendationData,
+} from "@/lib/ai-duration-helpers"
+export type { DurationRecommendationData }
 import { format, addWeeks, addMonths, parseISO, eachWeekOfInterval, eachMonthOfInterval } from "date-fns"
 import crypto from "crypto"
 
@@ -63,6 +69,7 @@ export interface ResourceRecommendationData {
   offshoreHours: number
   onsitePercent: number
   offshorePercent: number
+  usesRelativePeriods?: boolean
   staffing: RecommendedStaffRole[]
 }
 
@@ -123,7 +130,7 @@ export async function POST(
     const tab = body.tab || "overhead"
     const regenerate = Boolean(body.regenerate)
 
-    if (tab !== "overhead" && tab !== "resources" && tab !== "commercials") {
+    if (tab !== "overhead" && tab !== "duration" && tab !== "resources" && tab !== "commercials") {
       return Response.json(
         { success: false, error: `AI recommendation for tab '${tab}' is not supported yet.` },
         { status: 400 }
@@ -399,6 +406,169 @@ Output ONLY valid JSON matching this schema:
     }
 
     // =========================================================================
+    // TAB: DURATION (AI-assisted delivery duration before staffing)
+    // =========================================================================
+    if (tab === "duration") {
+      const totalEstimatedHours = await getFinalEstimatedHours(projectId)
+
+      if (totalEstimatedHours <= 0 || constructionHours <= 0 || components.length === 0) {
+        return Response.json({
+          status: "paused",
+          reason: "zero_estimated_hours",
+          message:
+            "Total estimated effort is 0 hours. Please complete Estimate and Overhead before recommending a project duration.",
+          actionUrl: `/projects/${projectId}/estimate`,
+          actionLabel: "Go to Estimate Tab",
+        })
+      }
+
+      const complexityBreakdown: Record<string, { count: number; hours: number }> = {}
+      for (const c of components) {
+        const compKey = (c.complexity || "medium").toLowerCase()
+        if (!complexityBreakdown[compKey]) {
+          complexityBreakdown[compKey] = { count: 0, hours: 0 }
+        }
+        complexityBreakdown[compKey].count += 1
+        complexityBreakdown[compKey].hours += c.base_hours || 0
+      }
+
+      const risks = db
+        .prepare("SELECT title, risk_score FROM assumptions WHERE project_id = ? AND type = 'risk' ORDER BY sort_order ASC LIMIT 10")
+        .all(projectId) as Array<{ title: string; risk_score: number | null }>
+
+      let projectType = "Software Delivery"
+      try {
+        const rfpRow = db
+          .prepare("SELECT analysis_json FROM rfp_analyses WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+          .get(projectId) as { analysis_json: string } | undefined
+        if (rfpRow?.analysis_json) {
+          const parsedRfp = JSON.parse(rfpRow.analysis_json)
+          if (typeof parsedRfp?.projectType === "string" && parsedRfp.projectType.trim()) {
+            projectType = parsedRfp.projectType.trim()
+          }
+        }
+      } catch {}
+
+      const contextHash = buildDurationContextHash({
+        constructionHours,
+        totalEstimatedHours,
+        componentCount: components.length,
+        categoryBreakdown,
+        confidenceBreakdown,
+        complexityBreakdown,
+        description: project.description || "",
+        executiveSummary: project.executive_summary || "",
+        projectType,
+        riskTitles: risks.map((r) => r.title),
+      })
+
+      if (!regenerate) {
+        const cached = db
+          .prepare(
+            "SELECT recommendation_json, context_hash FROM project_ai_recommendations WHERE project_id = ? AND tab = 'duration'"
+          )
+          .get(projectId) as { recommendation_json: string; context_hash: string } | undefined
+
+        if (cached && cached.context_hash === contextHash) {
+          try {
+            const parsed = JSON.parse(cached.recommendation_json)
+            console.log(`[AI Copilot] Cache hit for project ${projectId} tab duration`)
+            return Response.json({
+              status: "ready",
+              cached: true,
+              data: parsed,
+            })
+          } catch {}
+        }
+      }
+
+      const prompt = `You are a software delivery planning and schedule estimation expert.
+Analyze the accepted scope, final estimated hours (including overhead and contingency), complexity, confidence, and risks to recommend an optimal delivery duration (preferring weeks).
+
+=== PROJECT CONTEXT ===
+Project Name: ${project.name}
+Client: ${project.client_name || "General Client"}
+Project Type: ${projectType}
+Description: ${project.description || "Not provided"}
+Executive Summary: ${project.executive_summary || "Not provided"}
+
+=== ESTIMATED EFFORT ===
+Construction Base Hours: ${constructionHours.toFixed(1)} hrs across ${components.length} components
+Final Estimated Hours (with Overhead & Contingency): ${totalEstimatedHours.toFixed(1)} hrs
+
+Category Breakdown:
+${Object.entries(categoryBreakdown)
+  .map(([cat, d]) => `- ${cat}: ${d.hours.toFixed(1)} hrs (${d.count} items)`)
+  .join("\n")}
+
+Complexity Breakdown:
+${Object.entries(complexityBreakdown)
+  .map(([comp, d]) => `- ${comp}: ${d.hours.toFixed(1)} hrs (${d.count} items)`)
+  .join("\n")}
+
+Confidence Distribution:
+- High: ${confidenceBreakdown.high.hours.toFixed(1)} hrs
+- Medium: ${confidenceBreakdown.medium.hours.toFixed(1)} hrs
+- Low: ${confidenceBreakdown.low.hours.toFixed(1)} hrs
+- Spike/Discovery: ${confidenceBreakdown.spike.hours.toFixed(1)} hrs
+
+Known Scope Risks:
+${risks.length > 0 ? risks.map((r) => `- ${r.title} (score ${r.risk_score ?? "N/A"})`).join("\n") : "- None recorded"}
+
+=== DURATION GUIDELINES ===
+- Recommend a realistic delivery duration in "weeks" (unless multi-year, prefer weeks).
+- Balance parallel workstreams (frontend, backend, QA, DevOps) against integration/testing dependencies and team coordination overhead.
+- Typical pace for a lean 3-6 person team is ~60-140 team hours/week depending on scope complexity.
+- Provide a sensible minDurationValue and maxDurationValue range around recommendedDurationValue.
+
+=== OUTPUT SCHEMA ===
+Output ONLY valid JSON matching this structure:
+{
+  "recommendedDurationValue": 14,
+  "recommendedDurationUnit": "weeks",
+  "minDurationValue": 12,
+  "maxDurationValue": 16,
+  "rationale": "2-3 sentence concise explanation linking total hours, workstream parallelism, integration complexity, and risk/UAT buffer to this duration.",
+  "keyFactors": [
+    "Key driver 1",
+    "Key driver 2",
+    "Key driver 3"
+  ]
+}`
+
+      console.log(`[AI Copilot] Requesting duration recommendation from NVIDIA NIM for project ${projectId}...`)
+
+      const rawResponse = await callNvidiaWithRetry(prompt, {
+        systemPrompt:
+          "You are an expert software delivery planner. Output ONLY a valid JSON object matching the requested schema.",
+        temperature: 0.2,
+        maxTokens: 1024,
+      })
+
+      const cleanJson = extractCleanJson(rawResponse)
+      const rawParsed = JSON.parse(cleanJson)
+      const recommendationData = normalizeDurationRecommendation(rawParsed, totalEstimatedHours)
+
+      const id = crypto.randomUUID()
+      db.prepare(`
+        INSERT INTO project_ai_recommendations (id, project_id, tab, context_hash, recommendation_json, created_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(project_id, tab) DO UPDATE SET
+          context_hash = excluded.context_hash,
+          recommendation_json = excluded.recommendation_json,
+          created_at = CURRENT_TIMESTAMP
+      `).run(id, projectId, "duration", contextHash, JSON.stringify(recommendationData))
+
+      console.log(`[AI Copilot] Cached duration recommendation for project ${projectId}`)
+
+      return Response.json({
+        status: "ready",
+        cached: false,
+        data: recommendationData,
+      })
+    }
+
+    // =========================================================================
     // TAB: RESOURCES
     // =========================================================================
     if (tab === "resources") {
@@ -433,14 +603,19 @@ Output ONLY valid JSON matching this schema:
         } catch {}
       }
 
-      // Pause Condition B: Missing timeline dates/duration
-      if (!timelineStart || !effectiveEnd || effectiveEnd <= timelineStart) {
+      const hasRangeTimeline = Boolean(timelineStart && effectiveEnd && effectiveEnd > timelineStart)
+      const hasDurationOnly =
+        project.timeline_mode === "duration" && (project.timeline_duration_value ?? 0) > 0
+      const usesRelativePeriods = !hasRangeTimeline && hasDurationOnly
+
+      // Pause Condition B: Missing accepted duration / timeline
+      if (!hasRangeTimeline && !hasDurationOnly) {
         return Response.json({
           status: "paused",
           reason: "missing_timeline",
           message:
-            "Project timeline (start date and duration or end date) is not configured. Staffing AI requires a project timeline to schedule role allocations across delivery periods.",
-          actionLabel: "Configure Project Timeline",
+            "AI staffing requires an accepted project duration. Review and accept the AI duration recommendation (or configure Project Timeline) to generate a staffing plan.",
+          actionLabel: "Accept Project Duration",
           missingField: "timeline",
         })
       }
@@ -465,25 +640,48 @@ Output ONLY valid JSON matching this schema:
         })
       }
 
-      // 4. Generate delivery periods
+      // 4. Generate delivery periods (dated if start date exists, or relative W01..WN if start date is TBD)
       const periodType: "weekly" | "monthly" =
         project.loading_period_type === "monthly" ? "monthly" : "weekly"
       let periods: Array<{ key: string; label: string }> = []
-      try {
-        const sDate = parseISO(timelineStart)
-        const eDate = parseISO(effectiveEnd)
-        if (periodType === "weekly") {
-          periods = eachWeekOfInterval({ start: sDate, end: eDate }).map((date) => ({
-            key: format(date, "yyyy-MM-dd"),
-            label: format(date, "MMM d, yyyy"),
-          }))
-        } else {
-          periods = eachMonthOfInterval({ start: sDate, end: eDate }).map((date) => ({
-            key: format(date, "yyyy-MM"),
-            label: format(date, "MMM yyyy"),
-          }))
-        }
-      } catch {}
+      if (hasRangeTimeline && timelineStart && effectiveEnd) {
+        try {
+          const sDate = parseISO(timelineStart)
+          const eDate = parseISO(effectiveEnd)
+          if (periodType === "weekly") {
+            periods = eachWeekOfInterval({ start: sDate, end: eDate }).map((date) => ({
+              key: format(date, "yyyy-MM-dd"),
+              label: format(date, "MMM d, yyyy"),
+            }))
+          } else {
+            periods = eachMonthOfInterval({ start: sDate, end: eDate }).map((date) => ({
+              key: format(date, "yyyy-MM"),
+              label: format(date, "MMM yyyy"),
+            }))
+          }
+        } catch {}
+      } else if (hasDurationOnly) {
+        const rawDurVal = Math.max(1, Math.round(project.timeline_duration_value || 1))
+        const rawDurUnit = project.timeline_duration_unit === "months" ? "months" : "weeks"
+        const count =
+          periodType === "weekly"
+            ? rawDurUnit === "months"
+              ? Math.round(rawDurVal * 4.33)
+              : rawDurVal
+            : rawDurUnit === "weeks"
+            ? Math.max(1, Math.round(rawDurVal / 4.33))
+            : rawDurVal
+
+        periods = Array.from({ length: count }, (_, idx) => {
+          const num = idx + 1
+          const prefix = periodType === "weekly" ? "W" : "M"
+          const word = periodType === "weekly" ? "Week" : "Month"
+          return {
+            key: `${prefix}${String(num).padStart(2, "0")}`,
+            label: `${word} ${num}`,
+          }
+        })
+      }
 
       if (periods.length === 0) {
         return Response.json({
@@ -528,10 +726,14 @@ Output ONLY valid JSON matching this schema:
         tab: "resources",
         totalEstimatedHours,
         constructionHours,
-        timelineStart,
-        effectiveEnd,
+        timelineStart: timelineStart || null,
+        effectiveEnd: effectiveEnd || null,
+        timelineMode: project.timeline_mode,
+        timelineDurationValue: project.timeline_duration_value,
+        timelineDurationUnit: project.timeline_duration_unit,
         periodType,
         periodsCount: periods.length,
+        usesRelativePeriods,
         categoryBreakdown,
         rateCardHash: rateCard.map((r) => `${r.role_title}-${r.onsite_rate}-${r.offshore_rate}`).join(";"),
       }
@@ -567,7 +769,7 @@ Analyze the project requirements, delivery timeline, target hours, and rate card
 
 === CRITICAL BUDGET CONSTRAINT ===
 AUTHORITATIVE EFFORT BUDGET: ${totalEstimatedHours.toFixed(1)} hrs total (including WBS construction effort, accepted cascading overheads, and contingency).
-TIMELINE DURATION: ${periods.length} ${periodType} periods (${timelineStart} to ${effectiveEnd}).
+TIMELINE DURATION: ${periods.length} ${periodType} periods (${hasRangeTimeline ? `${timelineStart} to ${effectiveEnd}` : "Start Date TBD — relative schedule"}).
 AVERAGE COMBINED TEAM PACE: ${avgTeamHoursPerPeriod} hrs/${periodType === "weekly" ? "week" : "month"} TOTAL across the ENTIRE team combined!
 
 THE TIMELINE CONTROLS WHEN ESTIMATED EFFORT IS DELIVERED, NOT HOW MUCH EFFORT IS CREATED.
@@ -581,8 +783,8 @@ Description: ${project.description || "Not provided"}
 Executive Summary: ${project.executive_summary || "Not provided"}
 
 === TIMELINE & DELIVERY PARAMETERS ===
-Start Date: ${timelineStart}
-End Date: ${effectiveEnd}
+Start Date: ${timelineStart || "TBD (Relative Schedule)"}
+End Date: ${effectiveEnd || "TBD (Relative Schedule)"}
 Delivery Schedule Type: ${periodType} (${periods.length} periods)
 Periods to allocate: ${periods.map((p) => p.key).join(", ")}
 
@@ -721,8 +923,8 @@ Output ONLY valid JSON matching this structure:
           rate_per_hour,
           total_hours: roleHours,
           total_cost: roleHours * rate_per_hour,
-          allocation_start: firstPeriod || timelineStart,
-          allocation_end: lastPeriod || effectiveEnd,
+          allocation_start: firstPeriod || timelineStart || periods[0]?.key || "",
+          allocation_end: lastPeriod || effectiveEnd || periods[periods.length - 1]?.key || "",
           rationale: typeof item.rationale === "string" ? item.rationale : `Allocated for ${matchedRc.role_title} responsibilities.`,
           period_loading,
         })
@@ -807,8 +1009,8 @@ Output ONLY valid JSON matching this structure:
             lastP = p.key
           }
         }
-        r.allocation_start = firstP || timelineStart
-        r.allocation_end = lastP || effectiveEnd
+        r.allocation_start = firstP || timelineStart || periods[0]?.key || ""
+        r.allocation_end = lastP || effectiveEnd || periods[periods.length - 1]?.key || ""
       }
 
       const activeStaffing = normalizedStaffing.filter((r) => r.total_hours > 0)
@@ -843,6 +1045,7 @@ Output ONLY valid JSON matching this structure:
         offshoreHours,
         onsitePercent,
         offshorePercent,
+        usesRelativePeriods,
         staffing: finalStaffing,
       }
 

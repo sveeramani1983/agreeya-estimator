@@ -48,6 +48,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { Badge } from "@/components/ui/badge"
 import { toast } from "sonner"
@@ -63,6 +71,7 @@ import {
   applyStaffingPlan,
 } from "@/lib/actions"
 import { ResourceAIPanel } from "@/components/resource-ai-panel"
+import { DurationAIPanel } from "@/components/duration-ai-panel"
 import { ResourceRecommendationData } from "@/app/api/projects/[id]/ai-recommend/route"
 
 function roundToNearest10(n: number): number {
@@ -137,15 +146,23 @@ export function ResourceWorkspace({
   } | null>(null)
 
   // Timeline state — pending = form inputs, committed = grid/roster source of truth
+  const hasInitialAuthoritativeDuration =
+    (initialProject.timeline_mode === "duration" && (initialProject.timeline_duration_value ?? 0) > 0) ||
+    (Boolean(initialProject.timeline_start) && Boolean(initialProject.timeline_end) && initialProject.timeline_end! > initialProject.timeline_start!)
+
   const initialTimeline: TimelineState = {
-    mode: (initialProject.timeline_mode as "range" | "duration") || "range",
+    mode: (initialProject.timeline_mode as "range" | "duration") || "duration",
     start: initialProject.timeline_start || "",
     end: initialProject.timeline_end || "",
-    durationValue: initialProject.timeline_duration_value || 16,
+    durationValue: initialProject.timeline_duration_value || 14,
     durationUnit: (initialProject.timeline_duration_unit as "weeks" | "months") || "weeks",
   }
   const [committedTimeline, setCommittedTimeline] = useState<TimelineState>(initialTimeline)
   const [pendingTimeline, setPendingTimeline] = useState<TimelineState>(initialTimeline)
+  const [hasAuthoritativeDuration, setHasAuthoritativeDuration] = useState<boolean>(hasInitialAuthoritativeDuration)
+  const [pendingRelativeStaffing, setPendingRelativeStaffing] = useState<ResourceRecommendationData | null>(null)
+  const [startDatePromptValue, setStartDatePromptValue] = useState<string>("")
+  const [applyingRelativeStaffing, setApplyingRelativeStaffing] = useState(false)
   // Aliases — all downstream grid/roster code reads from committed timeline
   const timelineMode = committedTimeline.mode
   const timelineStart = committedTimeline.start
@@ -335,51 +352,117 @@ export function ResourceWorkspace({
   }, [resources, totals.rowTotals])
 
   // Handle applying AI Staffing recommendations
-  const handleApplyAIStaffing = async (recommendation: ResourceRecommendationData) => {
-    try {
-      const newResources: Resource[] = []
-      const newLoading: ResourceLoading[] = []
-      const newAiIds = new Set<string>()
+  const applyStaffingToGrid = async (
+    recommendation: ResourceRecommendationData,
+    overrideStartDate?: string
+  ) => {
+    const newResources: Resource[] = []
+    const newLoading: ResourceLoading[] = []
+    const newAiIds = new Set<string>()
 
-      for (const staff of recommendation.staffing) {
-        const resId = uuidv4()
-        newAiIds.add(resId)
+    // If mapping relative periods (W01..WN) onto a newly supplied start date
+    let mappedPeriodKeys: Record<string, string> | null = null
+    let effectiveStart = timelineStart
+    let effectiveEnd = effectiveTimelineEnd
 
-        newResources.push({
-          id: resId,
-          project_id: projectId,
-          name: staff.name,
-          role: staff.role,
-          location: staff.location,
-          rate_per_hour: staff.rate_per_hour,
-          allocation_start: staff.allocation_start || timelineStart,
-          allocation_end: staff.allocation_end || effectiveTimelineEnd,
-        })
+    if (recommendation.usesRelativePeriods && overrideStartDate) {
+      const startObj = parseISO(overrideStartDate)
+      const durVal = committedTimeline.durationValue || 14
+      const durUnit = committedTimeline.durationUnit || "weeks"
+      const computedEnd =
+        durUnit === "months" ? addMonths(startObj, durVal) : addWeeks(startObj, durVal)
+      effectiveStart = overrideStartDate
+      effectiveEnd = format(computedEnd, "yyyy-MM-dd")
 
-        if (staff.period_loading) {
-          for (const [periodKey, hours] of Object.entries(staff.period_loading)) {
-            if (hours > 0) {
-              newLoading.push({
-                id: uuidv4(),
-                resource_id: resId,
-                project_id: projectId,
-                period_label: periodKey,
-                hours: hours,
-              })
-            }
+      const calendarPeriods =
+        periodType === "weekly"
+          ? eachWeekOfInterval({ start: startObj, end: computedEnd }).map((d) => format(d, "yyyy-MM-dd"))
+          : eachMonthOfInterval({ start: startObj, end: computedEnd }).map((d) => format(d, "yyyy-MM"))
+
+      mappedPeriodKeys = {}
+      const prefix = periodType === "weekly" ? "W" : "M"
+      calendarPeriods.forEach((calKey, idx) => {
+        const relKey = `${prefix}${String(idx + 1).padStart(2, "0")}`
+        mappedPeriodKeys![relKey] = calKey
+      })
+
+      const updatedTl: TimelineState = {
+        ...committedTimeline,
+        mode: "duration",
+        start: effectiveStart,
+        end: effectiveEnd,
+      }
+      setPendingTimeline(updatedTl)
+      await doCommit(updatedTl, effectiveEnd)
+    }
+
+    for (const staff of recommendation.staffing) {
+      const resId = uuidv4()
+      newAiIds.add(resId)
+
+      newResources.push({
+        id: resId,
+        project_id: projectId,
+        name: staff.name,
+        role: staff.role,
+        location: staff.location,
+        rate_per_hour: staff.rate_per_hour,
+        allocation_start: overrideStartDate ? effectiveStart : (staff.allocation_start || effectiveStart),
+        allocation_end: overrideStartDate ? effectiveEnd : (staff.allocation_end || effectiveEnd),
+      })
+
+      if (staff.period_loading) {
+        for (const [periodKey, hours] of Object.entries(staff.period_loading)) {
+          if (hours > 0) {
+            const resolvedKey = mappedPeriodKeys?.[periodKey] ?? periodKey
+            newLoading.push({
+              id: uuidv4(),
+              resource_id: resId,
+              project_id: projectId,
+              period_label: resolvedKey,
+              hours: hours,
+            })
           }
         }
       }
+    }
 
-      await applyStaffingPlan(projectId, newResources, newLoading)
-      setResources(newResources)
-      setLoadingData(newLoading)
-      setAiAppliedResourceIds(newAiIds)
-      toast.success(`Applied AI staffing plan: ${newResources.length} roles created`)
+    await applyStaffingPlan(projectId, newResources, newLoading)
+    setResources(newResources)
+    setLoadingData(newLoading)
+    setAiAppliedResourceIds(newAiIds)
+    toast.success(`Applied AI staffing plan: ${newResources.length} roles created`)
+  }
+
+  const handleApplyAIStaffing = async (recommendation: ResourceRecommendationData) => {
+    try {
+      if (recommendation.usesRelativePeriods && !timelineStart) {
+        setStartDatePromptValue("")
+        setPendingRelativeStaffing(recommendation)
+        return
+      }
+      await applyStaffingToGrid(recommendation)
     } catch (err) {
       console.error("Failed to apply AI staffing plan:", err)
       toast.error("Failed to apply AI staffing plan")
       throw err
+    }
+  }
+
+  const confirmRelativeStaffingStartDate = async () => {
+    if (!pendingRelativeStaffing || !startDatePromptValue) {
+      toast.error("Please select a start date to populate the loading grid.")
+      return
+    }
+    setApplyingRelativeStaffing(true)
+    try {
+      await applyStaffingToGrid(pendingRelativeStaffing, startDatePromptValue)
+      setPendingRelativeStaffing(null)
+    } catch (err) {
+      console.error("Failed to apply staffing with start date:", err)
+      toast.error("Failed to apply AI staffing plan")
+    } finally {
+      setApplyingRelativeStaffing(false)
     }
   }
 
@@ -756,6 +839,7 @@ export function ResourceWorkspace({
   // Persist a timeline state to DB and update committed
   const doCommit = async (tl: TimelineState, newEffEnd: string) => {
     setCommittedTimeline(tl)
+    setHasAuthoritativeDuration(true)
     await updateProject(projectId, {
       timeline_mode: tl.mode,
       timeline_start: tl.start || null,
@@ -765,16 +849,59 @@ export function ResourceWorkspace({
     } as Partial<Project>)
   }
 
+  // Accept AI-recommended or manually adjusted duration (start date optional)
+  const handleAcceptDuration = async ({
+    durationValue,
+    durationUnit,
+    startDate,
+  }: {
+    durationValue: number
+    durationUnit: "weeks" | "months"
+    startDate: string
+  }) => {
+    let computedEnd = ""
+    if (startDate) {
+      try {
+        const s = parseISO(startDate)
+        if (!isNaN(s.getTime())) {
+          const end =
+            durationUnit === "months" ? addMonths(s, durationValue) : addWeeks(s, durationValue)
+          computedEnd = format(end, "yyyy-MM-dd")
+        }
+      } catch {}
+    }
+
+    const nextTl: TimelineState = {
+      mode: "duration",
+      start: startDate || "",
+      end: computedEnd,
+      durationValue,
+      durationUnit,
+    }
+    setPendingTimeline(nextTl)
+    await doCommit(nextTl, computedEnd)
+    toast.success(
+      `Accepted ${durationValue} ${durationUnit} duration${startDate ? ` starting ${startDate}` : " (start date TBD)"}. Generating AI staffing plan…`
+    )
+  }
+
   // Commit staged timeline — validates, checks for data loss, saves to DB
   const handleCommitTimeline = async () => {
     const newEnd = pendingEffectiveEnd
-    if (!pendingTimeline.start || !newEnd) {
-      toast.error("Please set both a start date and an end date.")
-      return
-    }
-    if (newEnd <= pendingTimeline.start) {
-      toast.error("End date must be after start date.")
-      return
+    if (pendingTimeline.mode === "range") {
+      if (!pendingTimeline.start || !newEnd) {
+        toast.error("Please set both a start date and an end date.")
+        return
+      }
+      if (newEnd <= pendingTimeline.start) {
+        toast.error("End date must be after start date.")
+        return
+      }
+    } else {
+      if (!pendingTimeline.durationValue || pendingTimeline.durationValue < 1) {
+        toast.error("Please enter a valid duration of at least 1.")
+        return
+      }
     }
 
     const prevEnd = effectiveTimelineEnd
@@ -903,10 +1030,24 @@ export function ResourceWorkspace({
     <TooltipProvider>
       <div className="space-y-10 pb-20">
 
+        {/* ── AI Duration Recommendation (Step 1 before Staffing) ── */}
+        <DurationAIPanel
+          projectId={projectId}
+          totalEstimatedHours={totalEstimatedHours}
+          hasAuthoritativeDuration={hasAuthoritativeDuration}
+          committedDurationValue={committedTimeline.durationValue}
+          committedDurationUnit={committedTimeline.durationUnit}
+          committedStartDate={committedTimeline.start}
+          onAcceptDuration={handleAcceptDuration}
+        />
+
         {/* ── AI Staffing Assistant Panel ───────────────────────── */}
         <ResourceAIPanel
           projectId={projectId}
           totalEstimatedHours={totalEstimatedHours}
+          hasAuthoritativeDuration={hasAuthoritativeDuration}
+          durationValue={committedTimeline.durationValue}
+          durationUnit={committedTimeline.durationUnit}
           timelineStart={timelineStart}
           effectiveTimelineEnd={effectiveTimelineEnd}
           rateCardCount={rateCard.length}
@@ -1062,7 +1203,7 @@ export function ResourceWorkspace({
                   <Button
                     size="sm"
                     onClick={handleCommitTimeline}
-                    disabled={!isDirty}
+                    disabled={!isDirty && hasAuthoritativeDuration}
                     className="gap-2 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
                   >
                     Apply Timeline
@@ -1813,6 +1954,49 @@ export function ResourceWorkspace({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {/* Start Date Prompt for applying Relative Staffing Plan */}
+      <Dialog
+        open={!!pendingRelativeStaffing}
+        onOpenChange={(open) => {
+          if (!open) setPendingRelativeStaffing(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Enter Start Date to Populate Loading Grid</DialogTitle>
+            <DialogDescription>
+              Your accepted duration ({committedTimeline.durationValue} {committedTimeline.durationUnit}) does not have a customer start date yet. Enter a start date to map the recommended weekly/monthly allocations onto the calendar loading grid.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="relative-start-date">Project Start Date</Label>
+            <Input
+              id="relative-start-date"
+              type="date"
+              value={startDatePromptValue}
+              onChange={(e) => setStartDatePromptValue(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setPendingRelativeStaffing(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!startDatePromptValue || applyingRelativeStaffing}
+              onClick={confirmRelativeStaffingStartDate}
+            >
+              {applyingRelativeStaffing ? "Applying…" : "Apply to Loading Grid"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </TooltipProvider>
   )
 }
