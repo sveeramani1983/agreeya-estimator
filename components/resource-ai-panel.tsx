@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import Link from "next/link"
 import {
   Sparkles,
@@ -54,9 +54,11 @@ export function ResourceAIPanel({
   const [showFullRoles, setShowFullRoles] = useState(false)
   const [isRegenerating, setIsRegenerating] = useState(false)
   const [applying, setApplying] = useState(false)
+  const inFlightRef = useRef(false)
 
   const fetchRecommendations = useCallback(
     async (regenerate = false) => {
+      if (inFlightRef.current) return
       // 1. Client-side pause condition checks
       if (totalEstimatedHours <= 0) {
         setState("paused")
@@ -91,6 +93,7 @@ export function ResourceAIPanel({
         return
       }
 
+      inFlightRef.current = true
       if (regenerate) {
         setIsRegenerating(true)
       } else {
@@ -104,9 +107,14 @@ export function ResourceAIPanel({
           body: JSON.stringify({ tab: "resources", regenerate }),
         })
 
-        const result = await res.json()
+        let result: any = null
+        try {
+          result = await res.json()
+        } catch {
+          result = null
+        }
 
-        if (result.status === "paused") {
+        if (result?.status === "paused") {
           setState("paused")
           setPauseReason(result.reason || "prerequisite_missing")
           setPauseMessage(result.message)
@@ -115,19 +123,26 @@ export function ResourceAIPanel({
           return
         }
 
-        if (!res.ok || result.status === "error" || !result.data) {
+        if (!res.ok || !result || result.status === "error" || !result.data) {
           setState("error")
-          setErrorMessage(result.error || "Failed to load staffing recommendations.")
+          setErrorMessage(
+            typeof result?.error === "string" && result.error.trim()
+              ? result.error
+              : "AI analysis could not be completed right now. Please try again."
+          )
           return
         }
 
         setData(result.data)
         setIsCached(Boolean(result.cached))
         setState("ready")
-      } catch (err: unknown) {
+      } catch {
         setState("error")
-        setErrorMessage(err instanceof Error ? err.message : "Network error reaching AI service.")
+        setErrorMessage(
+          "Could not reach the AI service due to a network error. Please check your connection and retry."
+        )
       } finally {
+        inFlightRef.current = false
         setIsRegenerating(false)
       }
     },
@@ -233,10 +248,11 @@ export function ResourceAIPanel({
           <Button
             size="sm"
             variant="outline"
+            disabled={isRegenerating}
             onClick={() => fetchRecommendations(true)}
             className="h-7 text-xs border-red-800/50 text-red-300 hover:bg-red-900/20 gap-1"
           >
-            <RefreshCw className="h-3 w-3" /> Retry
+            <RefreshCw className={`h-3 w-3 ${isRegenerating ? "animate-spin" : ""}`} /> Retry
           </Button>
         </CardContent>
       </Card>

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import Link from "next/link"
 import {
   Sparkles,
@@ -56,9 +56,11 @@ export function OverheadAIPanel({
   const [errorMessage, setErrorMessage] = useState("")
   const [showFullComparison, setShowFullComparison] = useState(false)
   const [isRegenerating, setIsRegenerating] = useState(false)
+  const inFlightRef = useRef(false)
 
   const fetchRecommendations = useCallback(
     async (regenerate = false) => {
+      if (inFlightRef.current) return
       // Pause condition check upfront on client
       if (constructionHours <= 0) {
         setState("paused")
@@ -69,6 +71,7 @@ export function OverheadAIPanel({
         return
       }
 
+      inFlightRef.current = true
       if (regenerate) {
         setIsRegenerating(true)
       } else {
@@ -82,28 +85,40 @@ export function OverheadAIPanel({
           body: JSON.stringify({ tab: "overhead", regenerate }),
         })
 
-        const result = await res.json()
+        let result: any = null
+        try {
+          result = await res.json()
+        } catch {
+          result = null
+        }
 
-        if (result.status === "paused") {
+        if (result?.status === "paused") {
           setState("paused")
           setPauseMessage(result.message)
           setActionUrl(result.actionUrl || `/projects/${projectId}/estimate`)
           return
         }
 
-        if (!res.ok || result.status === "error" || !result.data) {
+        if (!res.ok || !result || result.status === "error" || !result.data) {
           setState("error")
-          setErrorMessage(result.error || "Failed to load AI recommendations.")
+          setErrorMessage(
+            typeof result?.error === "string" && result.error.trim()
+              ? result.error
+              : "AI analysis could not be completed right now. Please try again."
+          )
           return
         }
 
         setData(result.data)
         setIsCached(Boolean(result.cached))
         setState("ready")
-      } catch (err: unknown) {
+      } catch {
         setState("error")
-        setErrorMessage(err instanceof Error ? err.message : "Network error reaching AI service.")
+        setErrorMessage(
+          "Could not reach the AI service due to a network error. Please check your connection and retry."
+        )
       } finally {
+        inFlightRef.current = false
         setIsRegenerating(false)
       }
     },
@@ -323,10 +338,11 @@ export function OverheadAIPanel({
           <Button
             size="sm"
             variant="outline"
+            disabled={isRegenerating}
             onClick={() => fetchRecommendations(true)}
             className="h-7 text-xs border-red-800/50 text-red-300 hover:bg-red-900/20 gap-1"
           >
-            <RefreshCw className="h-3 w-3" /> Retry
+            <RefreshCw className={`h-3 w-3 ${isRegenerating ? "animate-spin" : ""}`} /> Retry
           </Button>
         </CardContent>
       </Card>

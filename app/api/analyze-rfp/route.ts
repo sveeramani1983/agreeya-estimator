@@ -4,8 +4,11 @@ import {
   NVIDIA_TIMEOUT_MS,
   NVIDIA_MAX_ATTEMPTS,
   NVIDIA_RETRY_BACKOFF_MS,
+  AiConfigError,
+  AiResponseFormatError,
   callNvidiaWithTimeout,
   classifyNvidiaError,
+  sanitizeAiError,
   extractCleanJson,
 } from "@/lib/ai-provider"
 
@@ -353,9 +356,11 @@ export async function POST(request: Request) {
   console.log("[RFP] NVIDIA_API_KEY configured:", !!nvidiaApiKey)
 
   if (!nvidiaApiKey) {
+    const safe = sanitizeAiError(new AiConfigError())
+    console.error("[RFP] AI provider configuration missing")
     return Response.json(
-      { success: false, error: "NVIDIA API key not configured. Add NVIDIA_API_KEY to .env.local" },
-      { status: 500 }
+      { success: false, error: safe.userMessage, errorCategory: safe.category },
+      { status: safe.httpStatus }
     )
   }
 
@@ -497,7 +502,6 @@ export async function POST(request: Request) {
         console.log(
           `[RFP] NVIDIA NIM response received on attempt ${attempt}/${NVIDIA_MAX_ATTEMPTS} in ${elapsedMs}ms, length: ${responseText.length}`
         )
-        console.log("[RFP] NVIDIA NIM response preview:", responseText.slice(0, 200))
         break
       } catch (attemptErr) {
         const elapsedMs = Date.now() - attemptStart
@@ -515,22 +519,14 @@ export async function POST(request: Request) {
           continue
         }
 
-        if (info.isTransient) {
-          return Response.json(
-            {
-              success: false,
-              error: "AI service is temporarily unavailable or busy. Please try again shortly.",
-            },
-            { status: info.category === "TIMEOUT" ? 504 : info.httpStatus ?? 503 }
-          )
-        }
-
+        const safe = sanitizeAiError(attemptErr)
         return Response.json(
           {
             success: false,
-            error: "AI analysis failed: " + info.message,
+            error: safe.userMessage,
+            errorCategory: safe.category,
           },
-          { status: info.httpStatus && info.httpStatus >= 400 && info.httpStatus < 600 ? info.httpStatus : 500 }
+          { status: safe.httpStatus }
         )
       }
     }
@@ -540,19 +536,22 @@ export async function POST(request: Request) {
     let analysis
     try {
       analysis = JSON.parse(cleanJson)
+      if (!analysis || typeof analysis !== "object") {
+        throw new AiResponseFormatError("Parsed AI response is not an object")
+      }
     } catch (parseErr) {
       const parseMsg = parseErr instanceof Error ? parseErr.message : String(parseErr)
       console.error(
         `[RFP] NVIDIA NIM failure | category=JSON_PARSE_ERROR | responseLength=${responseText.length} | message=${parseMsg}`
       )
-      console.error("[RFP] Raw response preview:", responseText.slice(0, 500))
+      const safe = sanitizeAiError(new AiResponseFormatError())
       return Response.json(
         {
           success: false,
-          error: "AI returned an invalid response format. Please try again.",
-          rawResponse: responseText.slice(0, 500),
+          error: safe.userMessage,
+          errorCategory: safe.category,
         },
-        { status: 500 }
+        { status: safe.httpStatus }
       )
     }
 
@@ -578,17 +577,17 @@ export async function POST(request: Request) {
     })
   } catch (nvidiaErr) {
     const info = classifyNvidiaError(nvidiaErr)
+    const safe = sanitizeAiError(nvidiaErr)
     console.error(
       `[RFP] Unexpected NVIDIA NIM failure | category=${info.category} | status=${info.httpStatus ?? "N/A"} | message=${info.message}`
     )
     return Response.json(
       {
         success: false,
-        error: info.isTransient
-          ? "AI service is temporarily unavailable or busy. Please try again shortly."
-          : "AI analysis failed: " + info.message,
+        error: safe.userMessage,
+        errorCategory: safe.category,
       },
-      { status: 500 }
+      { status: safe.httpStatus }
     )
   }
 }

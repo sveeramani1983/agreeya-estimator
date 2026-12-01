@@ -106,6 +106,58 @@ const LOADING_MESSAGES = [
   "Synthesizing WBS & presales discovery questions...",
 ]
 
+export function ScopeErrorCard({
+  errorMessage,
+  onRetry,
+  retrying,
+  canRetry,
+  hasExistingAnalysis,
+}: {
+  errorMessage: string
+  onRetry: () => void
+  retrying: boolean
+  canRetry: boolean
+  hasExistingAnalysis: boolean
+}) {
+  return (
+    <Card className="border-red-800/40 bg-red-950/20 shadow-sm">
+      <CardContent className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-2.5 text-xs text-red-200 min-w-0">
+          <AlertCircle className="h-4 w-4 shrink-0 text-red-400 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-semibold text-red-200">{errorMessage}</p>
+            {hasExistingAnalysis && (
+              <p className="text-[11px] text-red-300/80">
+                Your previous successful analysis and source requirements remain preserved below.
+              </p>
+            )}
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={onRetry}
+          disabled={retrying || !canRetry}
+          className="h-8 text-xs border-red-800/60 text-red-200 hover:bg-red-900/30 gap-1.5 shrink-0"
+        >
+          {retrying ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Retrying…
+            </>
+          ) : (
+            <>
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry Analysis
+            </>
+          )}
+        </Button>
+      </CardContent>
+    </Card>
+  )
+}
+
 export function OriginalSourceRequirementsCard({
   sourceText,
   defaultExpanded = false,
@@ -207,6 +259,7 @@ export function ScopeWorkspace({
     !initialAnalysis && initialDraftText ? initialDraftText : ""
   )
   const [analyzing, setAnalyzing] = useState(false)
+  const [analysisError, setAnalysisError] = useState<string | null>(null)
   const [loadingMsg, setLoadingMsg] = useState(0)
   const [activeResultTab, setActiveResultTab] = useState("wbs")
   const [focusedRequirementId, setFocusedRequirementId] = useState<string | null>(null)
@@ -221,6 +274,7 @@ export function ScopeWorkspace({
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const populatingRef = useRef(false)
+  const analyzingRef = useRef(false)
 
   const currentSelectionSignature = `${analyzedAt || ""}|${[...selectedWBSIndices].sort((a, b) => a - b).join(",")}|${[...selectedRiskIndices].sort((a, b) => a - b).join(",")}|${[...selectedQuestionIndices].sort((a, b) => a - b).join(",")}`
   const isCurrentSelectionAccepted = acceptedSignature !== null && acceptedSignature === currentSelectionSignature
@@ -305,7 +359,10 @@ export function ScopeWorkspace({
     (activeInputTab === "text" && pastedText.trim().length >= 50)
 
   const handleAnalyze = async () => {
+    if (analyzingRef.current || !canAnalyze) return
+    analyzingRef.current = true
     setAnalyzing(true)
+    setAnalysisError(null)
     setLoadingMsg(0)
 
     try {
@@ -317,10 +374,27 @@ export function ScopeWorkspace({
       }
 
       const res = await fetch("/api/analyze-rfp", { method: "POST", body: fd })
-      const data = await res.json()
+      let data: {
+        success?: boolean
+        error?: string
+        analysis?: RFPAnalysis
+        filename?: string
+        fileSize?: number
+        sourceText?: string | null
+      } | null = null
+      try {
+        data = await res.json()
+      } catch {
+        data = null
+      }
 
-      if (!res.ok || !data.success) {
-        toast.error(data.error || "Analysis failed")
+      if (!res.ok || !data?.success || !data.analysis) {
+        const safeMsg =
+          typeof data?.error === "string" && data.error.trim()
+            ? data.error
+            : "AI analysis could not be completed right now. Please try again."
+        setAnalysisError(safeMsg)
+        toast.error(safeMsg)
         return
       }
 
@@ -337,6 +411,7 @@ export function ScopeWorkspace({
       setAnalyzedAt(new Date().toISOString())
       setSourceText(nextSourceText)
       setAcceptedSignature(null)
+      setAnalysisError(null)
       setActiveResultTab("wbs")
 
       // Persist to DB linked directly to this project
@@ -354,8 +429,12 @@ export function ScopeWorkspace({
 
       toast.success("RFP scope analysis complete!")
     } catch {
-      toast.error("Network error — could not reach analysis service")
+      const networkMsg =
+        "Could not reach the AI service due to a network error. Please check your connection and retry."
+      setAnalysisError(networkMsg)
+      toast.error(networkMsg)
     } finally {
+      analyzingRef.current = false
       setAnalyzing(false)
     }
   }
@@ -620,6 +699,17 @@ export function ScopeWorkspace({
             </CardContent>
           </Card>
 
+          {/* Persistent Inline Error Card (when no prior analysis exists) */}
+          {!analysis && analysisError && (
+            <ScopeErrorCard
+              errorMessage={analysisError}
+              onRetry={handleAnalyze}
+              retrying={analyzing}
+              canRetry={canAnalyze}
+              hasExistingAnalysis={false}
+            />
+          )}
+
           {/* Quick Context / Instructions */}
           <div className="rounded-xl border border-blue-900/30 bg-blue-950/20 p-4 space-y-2 text-xs">
             <p className="font-semibold text-blue-300 flex items-center gap-1.5">
@@ -634,6 +724,15 @@ export function ScopeWorkspace({
         {/* Right Column: Multi-Tab Scope Results */}
         {analysis && (
           <div className="lg:col-span-8 space-y-4">
+            {analysisError && (
+              <ScopeErrorCard
+                errorMessage={analysisError}
+                onRetry={handleAnalyze}
+                retrying={analyzing}
+                canRetry={canAnalyze}
+                hasExistingAnalysis={true}
+              />
+            )}
             {/* Analysis Header Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-blue-800/40 bg-blue-900/10">
               <div className="flex items-center gap-3 min-w-0">

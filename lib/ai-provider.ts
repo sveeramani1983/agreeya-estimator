@@ -28,6 +28,95 @@ export class NvidiaHttpError extends Error {
   }
 }
 
+export class AiConfigError extends Error {
+  constructor(message = "AI provider configuration missing") {
+    super(message)
+    this.name = "AiConfigError"
+  }
+}
+
+export class AiResponseFormatError extends Error {
+  constructor(message = "AI response format invalid") {
+    super(message)
+    this.name = "AiResponseFormatError"
+  }
+}
+
+export type SafeAiErrorCategory =
+  | "BUSY"
+  | "TIMEOUT"
+  | "NETWORK"
+  | "NOT_CONFIGURED"
+  | "INVALID_RESPONSE"
+  | "UNEXPECTED"
+
+export function sanitizeAiError(err: unknown): {
+  category: SafeAiErrorCategory
+  userMessage: string
+  httpStatus: number
+} {
+  if (err instanceof AiConfigError) {
+    return {
+      category: "NOT_CONFIGURED",
+      userMessage: "AI service is not configured. Please contact your administrator.",
+      httpStatus: 503,
+    }
+  }
+
+  const rawMsg = err instanceof Error ? err.message : String(err)
+  if (/environment variable is not configured|api key not configured/i.test(rawMsg)) {
+    return {
+      category: "NOT_CONFIGURED",
+      userMessage: "AI service is not configured. Please contact your administrator.",
+      httpStatus: 503,
+    }
+  }
+
+  if (
+    err instanceof AiResponseFormatError ||
+    err instanceof SyntaxError ||
+    /invalid response format|empty message content|empty content/i.test(rawMsg)
+  ) {
+    return {
+      category: "INVALID_RESPONSE",
+      userMessage: "AI returned a response that could not be processed. Please try again.",
+      httpStatus: 502,
+    }
+  }
+
+  const classified = classifyNvidiaError(err)
+
+  if (classified.category === "TIMEOUT") {
+    return {
+      category: "TIMEOUT",
+      userMessage: "AI analysis timed out. Please try again shortly.",
+      httpStatus: 504,
+    }
+  }
+
+  if (classified.category === "HTTP_TRANSIENT") {
+    return {
+      category: "BUSY",
+      userMessage: "AI service is temporarily busy. Please try again shortly.",
+      httpStatus: classified.httpStatus === 429 ? 429 : 503,
+    }
+  }
+
+  if (classified.category === "NETWORK_TRANSIENT") {
+    return {
+      category: "NETWORK",
+      userMessage: "Could not reach the AI service due to a network error. Please check your connection and retry.",
+      httpStatus: 503,
+    }
+  }
+
+  return {
+    category: "UNEXPECTED",
+    userMessage: "AI analysis could not be completed right now. Please try again.",
+    httpStatus: 500,
+  }
+}
+
 export function redactSecrets(text: string): string {
   let safe = text
   const nvidiaKey = process.env.NVIDIA_API_KEY
@@ -263,9 +352,9 @@ export async function callNvidiaWithRetry(
     retryBackoffMs?: number
   }
 ): Promise<string> {
-  const apiKey = process.env.NVIDIA_API_KEY
+  const apiKey = process.env.NVIDIA_API_KEY?.trim()
   if (!apiKey) {
-    throw new Error("NVIDIA_API_KEY environment variable is not configured.")
+    throw new AiConfigError()
   }
 
   const maxAttempts = options?.maxAttempts ?? NVIDIA_MAX_ATTEMPTS

@@ -1,5 +1,5 @@
 import { getDb } from "@/lib/db"
-import { callNvidiaWithRetry, extractCleanJson, classifyNvidiaError } from "@/lib/ai-provider"
+import { callNvidiaWithRetry, extractCleanJson, classifyNvidiaError, sanitizeAiError } from "@/lib/ai-provider"
 import {
   getFinalEstimatedHours,
   getLaborCosts,
@@ -1215,15 +1215,16 @@ Output ONLY valid JSON matching this structure:
     return Response.json({ success: false, error: "Invalid tab" }, { status: 400 })
   } catch (err: unknown) {
     const classified = classifyNvidiaError(err)
+    const safe = sanitizeAiError(err)
     console.error(`[AI Copilot] Error generating recommendation:`, classified)
     return Response.json(
       {
         success: false,
         status: "error",
-        error: `AI analysis failed: ${classified.message}`,
-        category: classified.category,
+        error: safe.userMessage,
+        errorCategory: safe.category,
       },
-      { status: classified.isTransient ? 503 : 500 }
+      { status: safe.httpStatus }
     )
   }
 }

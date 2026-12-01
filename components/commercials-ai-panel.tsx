@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import Link from "next/link"
 import {
   Sparkles,
@@ -57,9 +57,11 @@ export function CommercialsAIPanel({
   const [applying, setApplying] = useState(false)
   const [includeMilestones, setIncludeMilestones] = useState(true)
   const [showNarrative, setShowNarrative] = useState(false)
+  const inFlightRef = useRef(false)
 
   const fetchRecommendations = useCallback(
     async (regenerate = false) => {
+      if (inFlightRef.current) return
       // 1. Client-side pause condition checks
       if (constructionHours <= 0) {
         setState("paused")
@@ -83,6 +85,7 @@ export function CommercialsAIPanel({
         return
       }
 
+      inFlightRef.current = true
       if (regenerate) {
         setIsRegenerating(true)
       } else {
@@ -96,11 +99,20 @@ export function CommercialsAIPanel({
           body: JSON.stringify({ tab: "commercials", regenerate }),
         })
 
-        const json = await res.json()
+        let json: any = null
+        try {
+          json = await res.json()
+        } catch {
+          json = null
+        }
 
-        if (!res.ok) {
+        if (!res.ok || !json || json.status === "error") {
           setState("error")
-          setErrorMessage(json.error || "Failed to generate commercial recommendations")
+          setErrorMessage(
+            typeof json?.error === "string" && json.error.trim()
+              ? json.error
+              : "AI analysis could not be completed right now. Please try again."
+          )
           return
         }
 
@@ -118,10 +130,13 @@ export function CommercialsAIPanel({
           setIsCached(Boolean(json.cached))
           setState("ready")
         }
-      } catch (err: unknown) {
+      } catch {
         setState("error")
-        setErrorMessage("Network error connecting to AI service. Please try again.")
+        setErrorMessage(
+          "Could not reach the AI service due to a network error. Please check your connection and retry."
+        )
       } finally {
+        inFlightRef.current = false
         setIsRegenerating(false)
       }
     },
@@ -221,10 +236,11 @@ export function CommercialsAIPanel({
           <Button
             size="sm"
             variant="outline"
+            disabled={isRegenerating}
             onClick={() => fetchRecommendations(true)}
             className="h-7 text-xs border-red-800/50 text-red-300 hover:bg-red-900/20 gap-1"
           >
-            <RefreshCw className="h-3 w-3" /> Retry
+            <RefreshCw className={`h-3 w-3 ${isRegenerating ? "animate-spin" : ""}`} /> Retry
           </Button>
         </CardContent>
       </Card>
