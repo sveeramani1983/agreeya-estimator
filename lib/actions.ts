@@ -1,6 +1,7 @@
 "use server";
 
 import { getDb } from "@/lib/db";
+import crypto from "crypto";
 import { v4 as uuidv4 } from "uuid";
 import { revalidatePath } from "next/cache";
 import { Project, ProjectStatus, WBSComponent, OverheadConfig, CustomOverhead, Resource, ResourceLoading, RateCardItem, AdditionalCost, CommercialsConfig, EstimateVersion, Assumption, Phase, PhaseTemplate, CoverageWarning, ResourceGanttData, WBSActual, PeriodCost, TrackerProject, TrackerProjectRow, ProjectActual, HealthSnapshot, StatusReport, ChangeRequest, PeriodBurn, PeriodBurnResourceEntry, ReportingCadence, BillingMilestone, MilestoneTemplate, InvoiceStatus, PipelineProject, MonthlyForecast, PipelineData, Client, ClientContact, ClientNote } from "./types";
@@ -278,8 +279,8 @@ export async function updateWBSComponents(projectId: string, components: WBSComp
         INSERT INTO wbs_components (
           id, project_id, category, component_name, description, 
           complexity, story_points, base_hours, confidence_level, 
-          notes, sort_order, subtasks, is_hours_overridden
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          notes, sort_order, subtasks, is_hours_overridden, scope_source_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const item of items) {
         insert.run(
@@ -287,7 +288,8 @@ export async function updateWBSComponents(projectId: string, components: WBSComp
           item.description, item.complexity, item.story_points, 
           item.base_hours, item.confidence_level, item.notes, item.sort_order,
           JSON.stringify(item.subtasks || []),
-          item.is_hours_overridden ? 1 : 0
+          item.is_hours_overridden ? 1 : 0,
+          item.scope_source_key ?? null
         );
       }
     });
@@ -1673,6 +1675,29 @@ export async function importWBSFromRFP(
   }
 }
 
+function normalizeScopeText(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase().replace(/\s+/g, " ")
+}
+
+function buildWbsFallbackKey(category: string, componentName: string): string {
+  return `cat:${normalizeScopeText(category)}::name:${normalizeScopeText(componentName)}`
+}
+
+function buildQuestionSourceKey(category: string, question: string): string {
+  const normalized = `${normalizeScopeText(category)}::${normalizeScopeText(question)}`
+  const digest = crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 24)
+  return `question:${digest}`
+}
+
+export interface AcceptScopeResult {
+  importedComponents: number
+  importedRisks: number
+  importedQuestions: number
+  inserted: { components: number; risks: number; questions: number }
+  skipped: { components: number; risks: number; questions: number }
+  updated: { components: number; risks: number; questions: number }
+}
+
 export async function acceptScopeAndPopulateEstimate(
   projectId: string,
   components: SuggestedWBSComponent[],
@@ -1687,7 +1712,7 @@ export async function acceptScopeAndPopulateEstimate(
     question: string
     importance: "critical" | "important" | "nice-to-know"
   }>
-) {
+): Promise<AcceptScopeResult> {
   try {
     const db = getDb()
 
@@ -1695,8 +1720,8 @@ export async function acceptScopeAndPopulateEstimate(
       INSERT INTO wbs_components (
         id, project_id, category, component_name,
         description, complexity, story_points,
-        base_hours, confidence_level, notes, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        base_hours, confidence_level, notes, sort_order, scope_source_key
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
 
     const findLibById = db.prepare(
@@ -1709,24 +1734,40 @@ export async function acceptScopeAndPopulateEstimate(
       "UPDATE component_library SET times_used = COALESCE(times_used, 0) + 1 WHERE id = ?"
     )
 
-    const maxWbsOrder = db.prepare(
-      "SELECT COALESCE(MAX(sort_order), 0) as max FROM wbs_components WHERE project_id = ?"
-    ).get(projectId) as { max: number }
-
     const insertAssumption = db.prepare(`
       INSERT INTO assumptions (
         id, project_id, type, title, description, category,
-        likelihood, impact, risk_score, mitigation, owner, status, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        likelihood, impact, risk_score, mitigation, owner, status, sort_order, scope_source_key
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
 
-    const maxRiskOrder = db.prepare(
-      "SELECT COALESCE(MAX(sort_order), 0) as max FROM assumptions WHERE project_id = ?"
-    ).get(projectId) as { max: number }
+    const inserted = { components: 0, risks: 0, questions: 0 }
+    const skipped = { components: 0, risks: 0, questions: 0 }
+    const updated = { components: 0, risks: 0, questions: 0 }
 
     db.transaction(() => {
-      // 1. Insert components
-      components.forEach((comp, index) => {
+      // Load existing project WBS keys & normalized fallback keys (preserving manual rows)
+      const existingWbs = db.prepare(
+        "SELECT category, component_name, scope_source_key, sort_order FROM wbs_components WHERE project_id = ?"
+      ).all(projectId) as Array<{
+        category: string | null
+        component_name: string
+        scope_source_key: string | null
+        sort_order: number | null
+      }>
+
+      const existingWbsSourceKeys = new Set<string>()
+      const existingWbsFallbackKeys = new Set<string>()
+      let nextWbsOrder = 0
+
+      for (const row of existingWbs) {
+        if (row.scope_source_key) existingWbsSourceKeys.add(row.scope_source_key)
+        existingWbsFallbackKeys.add(buildWbsFallbackKey(row.category || "Other", row.component_name))
+        if ((row.sort_order ?? 0) > nextWbsOrder) nextWbsOrder = row.sort_order ?? 0
+      }
+
+      // 1. Insert new WBS components idempotently
+      for (const comp of components) {
         const matchedLib = (
           (comp.libraryComponentId ? findLibById.get(comp.libraryComponentId) : undefined) ??
           (comp.source === "library" && comp.componentName ? findLibByName.get(comp.componentName) : undefined)
@@ -1760,6 +1801,17 @@ export async function acceptScopeAndPopulateEstimate(
             ? comp.confidence
             : "medium"
 
+        const sourceKey = matchedLib
+          ? `lib:${matchedLib.id}`
+          : `custom:${normalizeScopeText(rawCategory)}::${normalizeScopeText(componentName)}`
+        const fallbackKey = buildWbsFallbackKey(rawCategory, componentName)
+
+        if (existingWbsSourceKeys.has(sourceKey) || existingWbsFallbackKeys.has(fallbackKey)) {
+          skipped.components += 1
+          continue
+        }
+
+        nextWbsOrder += 1
         insertWbs.run(
           uuidv4(),
           projectId,
@@ -1771,22 +1823,62 @@ export async function acceptScopeAndPopulateEstimate(
           baseHours,
           confidence,
           comp.rationale || null,
-          maxWbsOrder.max + index + 1
+          nextWbsOrder,
+          sourceKey
         )
+
+        existingWbsSourceKeys.add(sourceKey)
+        existingWbsFallbackKeys.add(fallbackKey)
+        inserted.components += 1
 
         if (matchedLib) {
           incrementLibUsage.run(matchedLib.id)
         }
-      })
+      }
 
-      // 2. Insert Red Flags as Risks
+      // Load existing project assumptions/risks keys (preserving manual rows)
+      const existingAssumptions = db.prepare(
+        "SELECT type, title, description, scope_source_key, sort_order FROM assumptions WHERE project_id = ?"
+      ).all(projectId) as Array<{
+        type: string
+        title: string
+        description: string | null
+        scope_source_key: string | null
+        sort_order: number | null
+      }>
+
+      const existingAssumptionKeys = new Set<string>()
+      const existingRiskTitles = new Set<string>()
+      const existingQuestionDescriptions = new Set<string>()
+      let nextAssumptionOrder = 0
+
+      for (const row of existingAssumptions) {
+        if (row.scope_source_key) existingAssumptionKeys.add(row.scope_source_key)
+        if (row.type === "risk") {
+          existingRiskTitles.add(normalizeScopeText(row.title))
+        } else if (row.type === "assumption" && row.description) {
+          existingQuestionDescriptions.add(normalizeScopeText(row.description))
+        }
+        if ((row.sort_order ?? 0) > nextAssumptionOrder) nextAssumptionOrder = row.sort_order ?? 0
+      }
+
+      // 2. Insert Red Flags as Risks idempotently
       if (redFlags && redFlags.length > 0) {
-        redFlags.forEach((flag, index) => {
+        for (const flag of redFlags) {
+          const normTitle = normalizeScopeText(flag.title)
+          const riskSourceKey = `risk:${normTitle}`
+
+          if (existingAssumptionKeys.has(riskSourceKey) || existingRiskTitles.has(normTitle)) {
+            skipped.risks += 1
+            continue
+          }
+
           const sev = flag.severity || "medium"
           const likelihood = sev === "high" ? "high" : sev === "low" ? "low" : "medium"
           const impact = sev === "high" ? "high" : sev === "low" ? "low" : "medium"
           const score = sev === "high" ? 9 : sev === "low" ? 3 : 6
 
+          nextAssumptionOrder += 1
           insertAssumption.run(
             uuidv4(),
             projectId,
@@ -1800,30 +1892,53 @@ export async function acceptScopeAndPopulateEstimate(
             flag.recommendation || null,
             "Presales Lead",
             "open",
-            maxRiskOrder.max + index + 1
+            nextAssumptionOrder,
+            riskSourceKey
           )
-        })
+
+          existingAssumptionKeys.add(riskSourceKey)
+          existingRiskTitles.add(normTitle)
+          inserted.risks += 1
+        }
       }
 
-      // 3. Insert Client Questions as Clarifications / Assumptions
+      // 3. Insert Client Questions as Clarifications / Assumptions idempotently
       if (clientQuestions && clientQuestions.length > 0) {
-        clientQuestions.forEach((q, index) => {
+        for (const q of clientQuestions) {
+          const questionCategory = q.category || "Client Scope Clarification"
+          const questionSourceKey = buildQuestionSourceKey(questionCategory, q.question)
+          const normQuestion = normalizeScopeText(q.question)
+
+          if (
+            existingAssumptionKeys.has(questionSourceKey) ||
+            existingQuestionDescriptions.has(normQuestion)
+          ) {
+            skipped.questions += 1
+            continue
+          }
+
+          nextAssumptionOrder += 1
           insertAssumption.run(
             uuidv4(),
             projectId,
             "assumption",
             `[Clarification] ${q.question.slice(0, 80)}`,
             q.question,
-            q.category || "Client Scope Clarification",
+            questionCategory,
             "medium",
             q.importance === "critical" ? "high" : "medium",
             q.importance === "critical" ? 6 : 4,
             "Clarify with client during presales discovery",
             "Presales Lead",
             "open",
-            maxRiskOrder.max + (redFlags?.length || 0) + index + 1
+            nextAssumptionOrder,
+            questionSourceKey
           )
-        })
+
+          existingAssumptionKeys.add(questionSourceKey)
+          existingQuestionDescriptions.add(normQuestion)
+          inserted.questions += 1
+        }
       }
     })()
 
@@ -1833,9 +1948,12 @@ export async function acceptScopeAndPopulateEstimate(
       revalidatePath(`/projects/${projectId}/scope`)
     } catch {}
     return {
-      importedComponents: components.length,
-      importedRisks: redFlags?.length || 0,
-      importedQuestions: clientQuestions?.length || 0,
+      importedComponents: inserted.components,
+      importedRisks: inserted.risks,
+      importedQuestions: inserted.questions,
+      inserted,
+      skipped,
+      updated,
     }
   } catch (error) {
     console.error("Failed to accept scope and populate estimate:", error)

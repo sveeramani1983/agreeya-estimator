@@ -135,6 +135,7 @@ export interface WBSComponent {
   sort_order: number;
   subtasks?: WBSSubtask[];
   is_hours_overridden?: boolean;
+  scope_source_key?: string | null;
 }
 
 export interface CustomOverhead {
@@ -249,6 +250,7 @@ export interface Assumption {
   owner: string | null;
   status: 'open' | 'accepted' | 'resolved' | 'transferred';
   sort_order: number;
+  scope_source_key?: string | null;
   created_at: string;
 }
 

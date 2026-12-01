@@ -144,8 +144,13 @@ export function ScopeWorkspace({
   const [selectedRiskIndices, setSelectedRiskIndices] = useState<Set<number>>(new Set())
   const [selectedQuestionIndices, setSelectedQuestionIndices] = useState<Set<number>>(new Set())
   const [populating, setPopulating] = useState(false)
+  const [acceptedSignature, setAcceptedSignature] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const populatingRef = useRef(false)
+
+  const currentSelectionSignature = `${analyzedAt || ""}|${[...selectedWBSIndices].sort((a, b) => a - b).join(",")}|${[...selectedRiskIndices].sort((a, b) => a - b).join(",")}|${[...selectedQuestionIndices].sort((a, b) => a - b).join(",")}`
+  const isCurrentSelectionAccepted = acceptedSignature !== null && acceptedSignature === currentSelectionSignature
 
   // Select all items by default whenever analysis is loaded
   useEffect(() => {
@@ -229,6 +234,7 @@ export function ScopeWorkspace({
       const filename = data.filename || selectedFile?.name || "requirements-input.txt"
       setAnalysisFilename(filename)
       setAnalyzedAt(new Date().toISOString())
+      setAcceptedSignature(null)
       setActiveResultTab("wbs")
 
       // Persist to DB linked directly to this project
@@ -290,13 +296,15 @@ export function ScopeWorkspace({
     })
   }
 
-  // One-click populate
+  // One-click populate (idempotent)
   const handleAcceptScopeAndPopulate = async () => {
+    if (populatingRef.current || isCurrentSelectionAccepted) return
     if (!analysis?.suggestedWBS || selectedWBSIndices.size === 0) {
       toast.error("Please select at least one WBS component to import.")
       return
     }
 
+    populatingRef.current = true
     setPopulating(true)
     try {
       const selectedComponents = analysis.suggestedWBS.filter((_, i) =>
@@ -316,19 +324,43 @@ export function ScopeWorkspace({
         selectedQuestions
       )
 
-      toast.success(
-        `Scope accepted! Populated ${result.importedComponents} WBS component${
-          result.importedComponents === 1 ? "" : "s"
-        } and ${result.importedRisks} risk item${
-          result.importedRisks === 1 ? "" : "s"
-        }.`
-      )
+      setAcceptedSignature(currentSelectionSignature)
+
+      const totalInserted =
+        result.inserted.components + result.inserted.risks + result.inserted.questions
+      const totalSkipped =
+        result.skipped.components + result.skipped.risks + result.skipped.questions
+
+      if (totalInserted === 0 && totalSkipped > 0) {
+        toast.info(
+          `All selected items are already in this estimate (${totalSkipped} existing item${
+            totalSkipped === 1 ? "" : "s"
+          } skipped, no duplicates created).`
+        )
+      } else if (totalSkipped > 0) {
+        toast.success(
+          `Scope accepted! Added ${result.inserted.components} WBS component${
+            result.inserted.components === 1 ? "" : "s"
+          }, ${result.inserted.risks} risk${
+            result.inserted.risks === 1 ? "" : "s"
+          } (${totalSkipped} existing skipped).`
+        )
+      } else {
+        toast.success(
+          `Scope accepted! Populated ${result.inserted.components} WBS component${
+            result.inserted.components === 1 ? "" : "s"
+          } and ${result.inserted.risks} risk item${
+            result.inserted.risks === 1 ? "" : "s"
+          }.`
+        )
+      }
 
       router.push(`/projects/${projectId}/estimate`)
     } catch (err) {
       console.error(err)
       toast.error("Failed to populate estimate from scope.")
     } finally {
+      populatingRef.current = false
       setPopulating(false)
     }
   }
@@ -543,22 +575,37 @@ export function ScopeWorkspace({
               <div className="space-y-0.5">
                 <p className="text-sm font-bold text-foreground flex items-center gap-1.5">
                   <Sparkles className="h-4 w-4 text-primary" />
-                  Ready to proceed to estimation?
+                  {isCurrentSelectionAccepted
+                    ? "Selected scope items populated"
+                    : "Ready to proceed to estimation?"}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  One click will populate <strong className="text-foreground">{selectedWBSIndices.size}</strong> WBS components, <strong className="text-foreground">{selectedRiskIndices.size}</strong> risks, and <strong className="text-foreground">{selectedQuestionIndices.size}</strong> discovery clarifications.
+                  {isCurrentSelectionAccepted ? (
+                    <>
+                      These selections have already been added to your estimate without duplicates. Re-analyze scope or modify your selection to add new items.
+                    </>
+                  ) : (
+                    <>
+                      One click will populate <strong className="text-foreground">{selectedWBSIndices.size}</strong> WBS components, <strong className="text-foreground">{selectedRiskIndices.size}</strong> risks, and <strong className="text-foreground">{selectedQuestionIndices.size}</strong> discovery clarifications (existing items are preserved without duplicates).
+                    </>
+                  )}
                 </p>
               </div>
 
               <Button
                 onClick={handleAcceptScopeAndPopulate}
-                disabled={populating || selectedWBSIndices.size === 0}
+                disabled={populating || selectedWBSIndices.size === 0 || isCurrentSelectionAccepted}
                 className="bg-primary hover:bg-primary/90 text-white gap-2 font-bold text-xs h-9 shadow-md shrink-0"
               >
                 {populating ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     Populating Estimate…
+                  </>
+                ) : isCurrentSelectionAccepted ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" />
+                    Scope Already Populated
                   </>
                 ) : (
                   <>
