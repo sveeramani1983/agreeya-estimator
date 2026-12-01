@@ -26,6 +26,7 @@ export default async function ScopePage({ params }: PageProps) {
         clientName={project.client_name}
         existingWBSCount={wbsComponents.length}
         initialAnalysis={initialAnalysis}
+        initialDraftText={project.scope_draft_text ?? null}
       />
     </div>
   )

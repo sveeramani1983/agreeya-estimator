@@ -36,6 +36,7 @@ import {
   getProjects,
   getClientIntelligenceAction,
   saveRfpAnalysis,
+  saveScopeDraftText,
 } from "@/lib/actions"
 import type { Client, Project, ProjectStatus } from "@/lib/types"
 import type { ClientIntelligence } from "@/lib/intelligence"
@@ -327,7 +328,7 @@ export function NewEstimateWizard({
           if (rfpMode === "file" && rfpFile) {
             fd.append("file", rfpFile)
           } else if (rfpText.trim()) {
-            fd.append("text", rfpText.trim())
+            fd.append("text", rfpText)
           }
 
           const res = await fetch("/api/analyze-rfp", { method: "POST", body: fd })
@@ -339,15 +340,29 @@ export function NewEstimateWizard({
               filename: data.filename || rfpFile?.name || "rfp-upload.txt",
               fileSize: data.fileSize || 0,
               analysisJson: JSON.stringify(data.analysis),
+              sourceText: data.sourceText ?? (rfpMode === "text" ? rfpText : null),
             })
             toast.success("Estimate created with initial RFP analysis!")
           } else {
-            toast.success("Estimate created. Proceed to Scope tab to analyze.")
+            if (rfpMode === "text" && rfpText.trim().length > 0) {
+              await saveScopeDraftText(id, rfpText).catch(() => {})
+              toast.warning("Estimate created, but initial AI analysis failed. Your requirements are saved on the Scope tab to retry.")
+            } else {
+              toast.success("Estimate created. Proceed to Scope tab to analyze.")
+            }
           }
         } catch (rfpErr) {
           console.warn("Background RFP analysis notice:", rfpErr)
-          toast.success("Estimate created. Proceed to Scope tab to analyze.")
+          if (rfpMode === "text" && rfpText.trim().length > 0) {
+            await saveScopeDraftText(id, rfpText).catch(() => {})
+            toast.warning("Estimate created, but initial AI analysis failed. Your requirements are saved on the Scope tab to retry.")
+          } else {
+            toast.success("Estimate created. Proceed to Scope tab to analyze.")
+          }
         }
+      } else if (method === "rfp" && rfpMode === "text" && rfpText.trim().length > 0) {
+        await saveScopeDraftText(id, rfpText).catch(() => {})
+        toast.success("Estimate created. Your draft requirements are saved on the Scope tab.")
       } else {
         toast.success("Estimate created successfully!")
       }

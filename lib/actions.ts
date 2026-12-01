@@ -1534,16 +1534,34 @@ export async function saveRfpAnalysis(data: {
   fileSize: number
   analysisJson: string
   projectId?: string
+  sourceText?: string | null
 }): Promise<string> {
   try {
     const db = getDb()
     const id = uuidv4()
-    db.prepare(
-      "INSERT INTO rfp_analyses (id, project_id, filename, file_size, analysis_json) VALUES (?, ?, ?, ?, ?)"
-    ).run(id, data.projectId || null, data.filename, data.fileSize, data.analysisJson)
+    db.transaction(() => {
+      db.prepare(
+        "INSERT INTO rfp_analyses (id, project_id, filename, file_size, analysis_json, source_text) VALUES (?, ?, ?, ?, ?, ?)"
+      ).run(id, data.projectId || null, data.filename, data.fileSize, data.analysisJson, data.sourceText ?? null)
+      if (data.projectId) {
+        db.prepare("UPDATE projects SET scope_draft_text = NULL WHERE id = ?").run(data.projectId)
+      }
+    })()
     return id
   } catch (error) {
     console.error("Failed to save RFP analysis:", error)
+    throw error
+  }
+}
+
+export async function saveScopeDraftText(projectId: string, sourceText: string | null): Promise<void> {
+  try {
+    const db = getDb()
+    db.prepare("UPDATE projects SET scope_draft_text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(sourceText, projectId)
+    try { revalidatePath(`/projects/${projectId}/scope`) } catch {}
+  } catch (error) {
+    console.error("Failed to save scope draft text:", error)
     throw error
   }
 }
@@ -1554,11 +1572,12 @@ export async function getRfpAnalyses(): Promise<Array<{
   file_size: number | null
   created_at: string
   analysis_json: string
+  source_text: string | null
 }>> {
   try {
     const db = getDb()
     return db.prepare(
-      "SELECT id, filename, file_size, created_at, analysis_json FROM rfp_analyses ORDER BY created_at DESC LIMIT 20"
+      "SELECT id, filename, file_size, created_at, analysis_json, source_text FROM rfp_analyses ORDER BY created_at DESC, rowid DESC LIMIT 20"
     ).all() as any[]
   } catch {
     return []
@@ -1571,11 +1590,12 @@ export async function getRfpAnalysisForProject(projectId: string): Promise<{
   file_size: number | null
   created_at: string
   analysis_json: string
+  source_text: string | null
 } | null> {
   try {
     const db = getDb()
     const record = db.prepare(
-      "SELECT id, filename, file_size, created_at, analysis_json FROM rfp_analyses WHERE project_id = ? ORDER BY created_at DESC LIMIT 1"
+      "SELECT id, filename, file_size, created_at, analysis_json, source_text FROM rfp_analyses WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
     ).get(projectId) as any
     return record || null
   } catch {

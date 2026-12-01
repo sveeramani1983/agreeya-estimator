@@ -6,7 +6,7 @@ import {
   FileUp, Sparkles, FileText, AlertTriangle, CheckCircle2,
   Clock, BarChart2, Loader2, Target, HelpCircle, Shield,
   ClipboardList, ArrowRight, Check, Plus, AlertCircle, ExternalLink,
-  ChevronRight, RefreshCw, Award, CheckSquare, Square,
+  ChevronRight, ChevronDown, RefreshCw, Award, CheckSquare, Square,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -93,7 +93,9 @@ interface ScopeWorkspaceProps {
     file_size: number | null
     created_at: string
     analysis_json: string
+    source_text?: string | null
   } | null
+  initialDraftText?: string | null
 }
 
 const LOADING_MESSAGES = [
@@ -104,12 +106,75 @@ const LOADING_MESSAGES = [
   "Synthesizing WBS & presales discovery questions...",
 ]
 
+export function OriginalSourceRequirementsCard({
+  sourceText,
+  defaultExpanded = false,
+}: {
+  sourceText: string | null | undefined
+  defaultExpanded?: boolean
+}) {
+  const [expanded, setExpanded] = useState(defaultExpanded)
+  const hasSource = typeof sourceText === "string" && sourceText.length > 0
+
+  return (
+    <div className="rounded-xl border border-[#1E2D45] bg-[#111827] overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
+        className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-white/[0.02] transition-colors"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
+          <span className="text-xs font-bold text-foreground">
+            Original Source Requirements
+          </span>
+          {hasSource ? (
+            <Badge variant="outline" className="text-[10px] border-[#1E2D45] text-muted-foreground">
+              {sourceText.length.toLocaleString()} chars
+            </Badge>
+          ) : (
+            <Badge variant="outline" className="text-[10px] border-[#1E2D45] text-muted-foreground">
+              Not saved
+            </Badge>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground shrink-0">
+          <span>{expanded ? "Hide" : "View"}</span>
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5" />
+          )}
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="px-4 pb-4 pt-1 border-t border-[#1E2D45]">
+          {hasSource ? (
+            <div className="max-h-72 overflow-y-auto rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3.5 mt-2">
+              <pre className="whitespace-pre-wrap break-words font-sans text-xs text-muted-foreground leading-relaxed">
+                {sourceText}
+              </pre>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground italic pt-2">
+              Original source requirements were not saved for this analysis.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ScopeWorkspace({
   projectId,
   projectName,
   clientName,
   existingWBSCount,
   initialAnalysis,
+  initialDraftText,
 }: ScopeWorkspaceProps) {
   const router = useRouter()
 
@@ -130,10 +195,17 @@ export function ScopeWorkspace({
   const [analyzedAt, setAnalyzedAt] = useState<string | null>(
     initialAnalysis?.created_at || null
   )
+  const [sourceText, setSourceText] = useState<string | null>(
+    initialAnalysis?.source_text ?? null
+  )
 
-  const [activeInputTab, setActiveInputTab] = useState<"file" | "text">("file")
+  const [activeInputTab, setActiveInputTab] = useState<"file" | "text">(
+    !initialAnalysis && initialDraftText ? "text" : "file"
+  )
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
-  const [pastedText, setPastedText] = useState("")
+  const [pastedText, setPastedText] = useState(
+    !initialAnalysis && initialDraftText ? initialDraftText : ""
+  )
   const [analyzing, setAnalyzing] = useState(false)
   const [loadingMsg, setLoadingMsg] = useState(0)
   const [activeResultTab, setActiveResultTab] = useState("wbs")
@@ -230,10 +302,18 @@ export function ScopeWorkspace({
         return
       }
 
+      const nextSourceText =
+        typeof data.sourceText === "string"
+          ? data.sourceText
+          : activeInputTab === "text"
+          ? pastedText
+          : null
+
       setAnalysis(data.analysis)
       const filename = data.filename || selectedFile?.name || "requirements-input.txt"
       setAnalysisFilename(filename)
       setAnalyzedAt(new Date().toISOString())
+      setSourceText(nextSourceText)
       setAcceptedSignature(null)
       setActiveResultTab("wbs")
 
@@ -244,6 +324,7 @@ export function ScopeWorkspace({
           filename,
           fileSize: data.fileSize || 0,
           analysisJson: JSON.stringify(data.analysis),
+          sourceText: nextSourceText,
         })
       } catch (err) {
         console.error("Failed to persist RFP analysis to project:", err)
@@ -569,6 +650,12 @@ export function ScopeWorkspace({
                 </div>
               )}
             </div>
+
+            {/* Original Source Requirements (collapsed by default) */}
+            <OriginalSourceRequirementsCard
+              key={analyzedAt || "initial"}
+              sourceText={sourceText}
+            />
 
             {/* Persistent Primary Action Callout */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-primary/30 bg-primary/10">

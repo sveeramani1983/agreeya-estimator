@@ -82,6 +82,7 @@ export interface Project {
   pursuit_owner?: string | null;
   vertical?: ProjectVertical | null;
   service_line?: ServiceLine | null;
+  scope_draft_text?: string | null;
 }
 
 export interface PipelineProject extends Project {

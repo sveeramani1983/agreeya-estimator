@@ -306,6 +306,7 @@ export async function POST(request: Request) {
 
   // Step 2 — Parse form data
   let extractedText = ""
+  let rawPastedText: string | null = null
   let filename = "pasted-text.txt"
   let fileSize = 0
 
@@ -320,6 +321,7 @@ export async function POST(request: Request) {
     console.log("[RFP] Text received length:", pastedText?.length)
 
     if (pastedText && pastedText.trim().length > 10) {
+      rawPastedText = pastedText
       extractedText = pastedText.trim()
       filename = "pasted-text.txt"
       fileSize = new TextEncoder().encode(extractedText).length
@@ -503,12 +505,17 @@ export async function POST(request: Request) {
       analysis.suggestedWBS = reconcileSuggestedWBS(analysis.suggestedWBS, libraryItems)
     }
 
+    const sourceText = rawPastedText !== null
+      ? rawPastedText.slice(0, MAX_TEXT_LENGTH)
+      : truncatedText
+
     return Response.json({
       success: true,
       analysis,
       truncated,
       filename,
       fileSize,
+      sourceText,
     })
   } catch (nvidiaErr) {
     const info = classifyNvidiaError(nvidiaErr)

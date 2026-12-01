@@ -153,6 +153,8 @@ export function getDb() {
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
           )
         `);
+        try { db.exec("ALTER TABLE rfp_analyses ADD COLUMN source_text TEXT"); } catch (_) {}
+        try { db.exec("ALTER TABLE projects ADD COLUMN scope_draft_text TEXT"); } catch (_) {}
 
         // Project phases table
         db.exec(`
