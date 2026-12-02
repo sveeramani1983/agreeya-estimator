@@ -1629,11 +1629,14 @@ Return ONLY valid JSON matching this schema:
 }`
 
       const aiResponse = await callNvidiaWithRetry(schedulePrompt, {
-        temperature: 0.25,
-        maxTokens: 3000,
+        systemPrompt:
+          "You are a Principal Delivery Architect. Output ONLY a valid JSON object matching the requested schema.",
+        temperature: 0.2,
+        maxTokens: 4096,
       })
 
-      const rawParsed = extractCleanJson(aiResponse) as {
+      const cleanJson = extractCleanJson(aiResponse)
+      const rawParsed = JSON.parse(cleanJson) as {
         summary?: unknown
         phases?: unknown
       }

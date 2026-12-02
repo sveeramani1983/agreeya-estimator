@@ -185,6 +185,27 @@ export function getDb() {
           )
         `);
 
+        // Proposal Writer MVP sections table
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS proposal_sections (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            section_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            sort_order INTEGER NOT NULL,
+            generated_text TEXT,
+            edited_text TEXT,
+            status TEXT NOT NULL DEFAULT 'not_generated',
+            context_hash TEXT,
+            grounding_json TEXT DEFAULT '[]',
+            generated_at DATETIME,
+            edited_at DATETIME,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+            UNIQUE(project_id, section_key)
+          )
+        `);
+
         // Phase templates table
         db.exec(`
           CREATE TABLE IF NOT EXISTS phase_templates (

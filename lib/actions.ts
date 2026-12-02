@@ -6,6 +6,12 @@ import { v4 as uuidv4 } from "uuid";
 import { revalidatePath } from "next/cache";
 import { Project, ProjectStatus, WBSComponent, OverheadConfig, CustomOverhead, Resource, ResourceLoading, RateCardItem, AdditionalCost, CommercialsConfig, EstimateVersion, Assumption, Phase, PhaseTemplate, CoverageWarning, ResourceGanttData, WBSActual, PeriodCost, TrackerProject, TrackerProjectRow, ProjectActual, HealthSnapshot, StatusReport, ChangeRequest, PeriodBurn, PeriodBurnResourceEntry, ReportingCadence, BillingMilestone, MilestoneTemplate, InvoiceStatus, PipelineProject, MonthlyForecast, PipelineData, Client, ClientContact, ClientNote } from "./types";
 import type { HighLevelSchedulePhase } from "./ai-schedule-helpers";
+import {
+  PROPOSAL_SECTION_DEFINITIONS,
+  type ProposalSectionRecord,
+  type ProposalSectionStatus,
+  type ProposalSourceSnapshot,
+} from "./proposal-helpers";
 
 export async function getProjects() {
   try {
@@ -1210,6 +1216,7 @@ export async function createEstimateVersion(projectId: string, label: string, no
     const additionalCosts = db.prepare("SELECT * FROM additional_costs WHERE project_id = ?").all(projectId);
     const commercialsConfig = db.prepare("SELECT * FROM commercials_config WHERE project_id = ?").get(projectId);
     const highLevelSchedule = db.prepare("SELECT * FROM high_level_schedules WHERE project_id = ?").get(projectId);
+    const proposalSections = db.prepare("SELECT * FROM proposal_sections WHERE project_id = ? ORDER BY sort_order ASC").all(projectId);
 
     const totalHoursResult = db.prepare("SELECT COALESCE(SUM(base_hours),0) as total FROM wbs_components WHERE project_id = ?").get(projectId) as { total: number };
     const totalSPResult = db.prepare("SELECT COALESCE(SUM(CASE WHEN complexity!='spike' THEN story_points ELSE 0 END),0) as total FROM wbs_components WHERE project_id = ?").get(projectId) as { total: number };
@@ -1217,7 +1224,7 @@ export async function createEstimateVersion(projectId: string, label: string, no
     // Accurate calculation including margin, additional costs, and taxes
     const finalTotalCost = await getProjectTotalCost(projectId);
 
-    const snapshot = JSON.stringify({ wbsComponents, overheadConfig, resources, resourceLoading, additionalCosts, commercialsConfig, highLevelSchedule });
+    const snapshot = JSON.stringify({ wbsComponents, overheadConfig, resources, resourceLoading, additionalCosts, commercialsConfig, highLevelSchedule, proposalSections });
     const id = uuidv4();
     db.prepare("INSERT INTO estimate_versions (id, project_id, version_number, version_label, snapshot, total_hours, total_cost, total_sp, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(id, projectId, versionNumber, label, snapshot, totalHoursResult.total, finalTotalCost, totalSPResult.total, notes);
@@ -1323,10 +1330,37 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
             updated_at = CURRENT_TIMESTAMP
         `).run(hls.id || uuidv4(), projectId, hls.phases_json || '[]', hls.source || 'manual');
       }
+
+      if (Array.isArray(snapshot.proposalSections)) {
+        db.prepare("DELETE FROM proposal_sections WHERE project_id = ?").run(projectId);
+        const insertSection = db.prepare(`
+          INSERT INTO proposal_sections (
+            id, project_id, section_key, title, sort_order,
+            generated_text, edited_text, status, context_hash,
+            grounding_json, generated_at, edited_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        `);
+        for (const ps of snapshot.proposalSections) {
+          insertSection.run(
+            ps.id || uuidv4(),
+            projectId,
+            ps.section_key,
+            ps.title,
+            ps.sort_order ?? 0,
+            ps.generated_text ?? null,
+            ps.edited_text ?? null,
+            ps.status || "not_generated",
+            ps.context_hash ?? null,
+            ps.grounding_json || "[]",
+            ps.generated_at ?? null,
+            ps.edited_at ?? null
+          );
+        }
+      }
     })();
 
     try {
-      for (const seg of ["", "/estimate", "/overhead", "/resources", "/commercials", "/schedule", "/versions"]) {
+      for (const seg of ["", "/estimate", "/overhead", "/resources", "/commercials", "/schedule", "/proposal", "/versions"]) {
         revalidatePath(`/projects/${projectId}${seg}`);
       }
     } catch {}
@@ -3416,4 +3450,165 @@ export async function applyCalibrationUpdatesAction(updates: { libraryId: string
   await applyCalibrationUpdates(updates)
   revalidatePath('/analytics/calibration')
   revalidatePath('/library')
+}
+
+export async function getProposalSections(projectId: string): Promise<ProposalSectionRecord[]> {
+  try {
+    const db = getDb();
+    return db
+      .prepare("SELECT * FROM proposal_sections WHERE project_id = ? ORDER BY sort_order ASC")
+      .all(projectId) as ProposalSectionRecord[];
+  } catch (error) {
+    console.error("Failed to fetch proposal sections:", error);
+    return [];
+  }
+}
+
+export async function saveProposalSection(
+  projectId: string,
+  sectionKey: string,
+  updates: {
+    generatedText?: string | null;
+    editedText?: string | null;
+    status?: ProposalSectionStatus;
+    contextHash?: string | null;
+    groundingRefs?: string[];
+    markGeneratedNow?: boolean;
+    markEditedNow?: boolean;
+  }
+): Promise<{ success: boolean }> {
+  const def = PROPOSAL_SECTION_DEFINITIONS.find((d) => d.key === sectionKey);
+  if (!def) {
+    throw new Error(`Unknown proposal section key: ${sectionKey}`);
+  }
+
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT * FROM proposal_sections WHERE project_id = ? AND section_key = ?")
+    .get(projectId, sectionKey) as ProposalSectionRecord | undefined;
+
+  const id = existing?.id || uuidv4();
+  const generatedText =
+    updates.generatedText !== undefined ? updates.generatedText : (existing?.generated_text ?? null);
+  const editedText =
+    updates.editedText !== undefined ? updates.editedText : (existing?.edited_text ?? null);
+  const status = updates.status ?? (existing?.status || "not_generated");
+  const contextHash =
+    updates.contextHash !== undefined ? updates.contextHash : (existing?.context_hash ?? null);
+  const groundingJson =
+    updates.groundingRefs !== undefined
+      ? JSON.stringify(updates.groundingRefs)
+      : (existing?.grounding_json ?? "[]");
+  const nowIso = new Date().toISOString();
+  const generatedAt = updates.markGeneratedNow ? nowIso : (existing?.generated_at ?? null);
+  const editedAt = updates.markEditedNow ? nowIso : (existing?.edited_at ?? null);
+
+  db.prepare(`
+    INSERT INTO proposal_sections (
+      id, project_id, section_key, title, sort_order,
+      generated_text, edited_text, status, context_hash,
+      grounding_json, generated_at, edited_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(project_id, section_key) DO UPDATE SET
+      title = excluded.title,
+      sort_order = excluded.sort_order,
+      generated_text = excluded.generated_text,
+      edited_text = excluded.edited_text,
+      status = excluded.status,
+      context_hash = excluded.context_hash,
+      grounding_json = excluded.grounding_json,
+      generated_at = excluded.generated_at,
+      edited_at = excluded.edited_at,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(
+    id,
+    projectId,
+    def.key,
+    def.title,
+    def.sortOrder,
+    generatedText,
+    editedText,
+    status,
+    contextHash,
+    groundingJson,
+    generatedAt,
+    editedAt
+  );
+
+  try {
+    revalidatePath(`/projects/${projectId}/proposal`);
+  } catch {}
+
+  return { success: true };
+}
+
+export async function getProposalSourceSnapshot(
+  projectId: string
+): Promise<ProposalSourceSnapshot | null> {
+  const [
+    project,
+    rfpRow,
+    wbsComponents,
+    overheadConfig,
+    resources,
+    resourceLoading,
+    commercialsConfig,
+    billingMilestones,
+    highLevelSchedule,
+    assumptions,
+    risks,
+    finalEstimatedHours,
+    totalCost,
+  ] = await Promise.all([
+    getProject(projectId),
+    getRfpAnalysisForProject(projectId),
+    getWBSComponents(projectId),
+    getOverheadConfig(projectId),
+    getResources(projectId),
+    getResourceLoading(projectId),
+    getCommercialsConfig(projectId),
+    getBillingMilestones(projectId),
+    getHighLevelSchedule(projectId),
+    getAssumptions(projectId),
+    getRisks(projectId),
+    getFinalEstimatedHours(projectId),
+    getProjectTotalCost(projectId),
+  ]);
+
+  if (!project) return null;
+
+  let parsedAnalysis: NonNullable<ProposalSourceSnapshot["rfpAnalysis"]>["parsedAnalysis"] = null;
+  if (rfpRow?.analysis_json) {
+    try {
+      parsedAnalysis = JSON.parse(rfpRow.analysis_json);
+    } catch {
+      parsedAnalysis = null;
+    }
+  }
+
+  return {
+    project,
+    rfpAnalysis: rfpRow
+      ? {
+          id: rfpRow.id,
+          filename: rfpRow.filename ?? undefined,
+          sourceText: rfpRow.source_text ?? null,
+          parsedAnalysis,
+        }
+      : null,
+    wbsComponents,
+    overheadConfig,
+    resources,
+    resourceLoading,
+    commercialsConfig,
+    billingMilestones,
+    highLevelSchedule: {
+      phases: highLevelSchedule.phases,
+      source: highLevelSchedule.source,
+    },
+    assumptions,
+    risks,
+    finalEstimatedHours,
+    totalCost,
+  };
 }

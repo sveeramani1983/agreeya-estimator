@@ -5,6 +5,7 @@ import test from "node:test"
 import { v4 as uuidv4 } from "uuid"
 
 import { getDb } from "../lib/db"
+import { extractCleanJson } from "../lib/ai-provider"
 import {
   buildScheduleContextHash,
   computePhaseDateRange,
@@ -395,5 +396,47 @@ test("High-Level Delivery Schedule MVP", async (t) => {
     )
     assert.equal(source.includes("Commercial Milestones (Read-Only Alignment)"), true)
     assert.equal(source.includes("saveBillingMilestones"), false)
+  })
+
+  await t.test("9. Regression: string returned from extractCleanJson is JSON.parse'd before phase normalization", () => {
+    const fencedAiResponse = [
+      "Here is the schedule:",
+      "```json",
+      JSON.stringify({
+        summary: "8-week phased delivery plan.",
+        phases: [
+          {
+            id: "phase-1",
+            name: "Mobilization & Discovery",
+            objective: "Confirm scope and environment setup.",
+            startPeriod: 1,
+            endPeriod: 2,
+            wbsComponentIds: ["wbs-1"],
+            deliverables: ["Delivery Baseline"],
+            dependencies: ["Cloud access"],
+            customerResponsibilities: ["Provide stakeholders"],
+            acceptanceGate: "Baseline sign-off",
+          },
+        ],
+      }),
+      "```",
+    ].join("\n")
+
+    const cleanJson = extractCleanJson(fencedAiResponse)
+    assert.equal(typeof cleanJson, "string")
+
+    const rawParsed = JSON.parse(cleanJson) as { summary?: unknown; phases?: unknown }
+    const normalized = validateAndNormalizeSchedulePhases(
+      rawParsed.phases,
+      [{ id: "wbs-1", component_name: "Core API Services" }],
+      8,
+      "weeks"
+    )
+
+    assert.equal(normalized.length, 1)
+    assert.equal(normalized[0].name, "Mobilization & Discovery")
+    assert.equal(normalized[0].startPeriod, 1)
+    assert.equal(normalized[0].endPeriod, 2)
+    assert.deepEqual(normalized[0].wbsComponentIds, ["wbs-1"])
   })
 })

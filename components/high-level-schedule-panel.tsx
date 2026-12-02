@@ -262,41 +262,41 @@ export function HighLevelSchedulePanel({
   }, [authoritativeDuration])
 
   return (
-    <div className="space-y-6 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+    <div className="space-y-6 rounded-xl border border-[#1E2D45] bg-[#111827] p-6 shadow-sm">
       {/* Header */}
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 md:flex-row md:items-start md:justify-between">
+      <div className="flex flex-col gap-4 border-b border-[#1E2D45] pb-4 md:flex-row md:items-start md:justify-between">
         <div>
           <div className="flex items-center gap-2.5">
-            <Calendar className="h-5 w-5 text-blue-600" />
-            <h2 className="text-lg font-semibold text-slate-900">
+            <Calendar className="h-5 w-5 text-blue-400" />
+            <h2 className="text-lg font-semibold text-[#F1F5F9]">
               Preliminary Delivery Schedule
             </h2>
             {phases.length > 0 && (
               <span
                 className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${
                   scheduleSource === "ai"
-                    ? "bg-purple-50 text-purple-700 border border-purple-200"
-                    : "bg-slate-100 text-slate-700 border border-slate-200"
+                    ? "border border-purple-500/30 bg-purple-900/20 text-purple-300"
+                    : "border border-[#1E2D45] bg-[#1E2D45] text-[#94A3B8]"
                 }`}
               >
                 {scheduleSource === "ai" ? "AI Suggested (Accepted)" : "Manual"}
               </span>
             )}
           </div>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1 text-xs text-[#94A3B8]">
             Dates are tentative and subject to confirmation during project mobilization.
           </p>
-          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-600">
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#94A3B8]">
             <span>
               Authoritative Duration:{" "}
-              <strong className="text-slate-900">
+              <strong className="text-[#F1F5F9]">
                 {authoritativeDuration} {durationUnit}
               </strong>
             </span>
             <span>•</span>
             <span>
               Start Date:{" "}
-              <strong className="text-slate-900">
+              <strong className="text-[#F1F5F9]">
                 {tentativeStartDate || "Not set (showing relative periods)"}
               </strong>
             </span>
@@ -321,7 +321,7 @@ export function HighLevelSchedulePanel({
             type="button"
             onClick={handleAddPhase}
             disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E2D45] bg-[#0D1526] px-3 py-2 text-xs font-medium text-[#F1F5F9] hover:bg-[#1E2D45] disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Phase
@@ -331,30 +331,30 @@ export function HighLevelSchedulePanel({
 
       {/* Paused Info */}
       {pausedReason && (
-        <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+        <div className="flex items-start gap-3 rounded-lg border border-amber-800/50 bg-amber-900/20 p-4 text-xs text-amber-300">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
           <div>
             <p className="font-medium">Schedule AI Paused</p>
-            <p className="mt-0.5 text-amber-800">{pausedReason}</p>
+            <p className="mt-0.5 opacity-90">{pausedReason}</p>
           </div>
         </div>
       )}
 
       {/* Sanitized Error Card (preserves existing schedule & manual controls) */}
       {aiError && (
-        <div className="flex items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-900">
+        <div className="flex items-start justify-between gap-3 rounded-lg border border-red-800 bg-red-900/20 p-4 text-xs text-red-300">
           <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
             <div>
               <p className="font-medium">AI Schedule Generation Failed</p>
-              <p className="mt-0.5 text-red-800">{aiError}</p>
+              <p className="mt-0.5 opacity-90">{aiError}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => handleGenerateAiSchedule(true)}
             disabled={aiLoading}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-300 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-red-800 bg-[#111827] px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-red-900/30"
           >
             <RefreshCw className="h-3 w-3" />
             Retry
@@ -364,21 +364,21 @@ export function HighLevelSchedulePanel({
 
       {/* Pending AI Recommendation Review Card (never auto-committed) */}
       {aiRecommendation && (
-        <div className="space-y-4 rounded-xl border-2 border-purple-200 bg-purple-50/50 p-5">
+        <div className="space-y-4 rounded-xl border-2 border-purple-500/40 bg-purple-900/10 p-5">
           <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2.5 py-0.5 text-xs font-semibold text-purple-800">
+                <span className="inline-flex items-center gap-1 rounded-full border border-purple-500/30 bg-purple-900/20 px-2.5 py-0.5 text-xs font-semibold text-purple-300">
                   <Sparkles className="h-3 w-3" />
                   AI Suggestion
                 </span>
-                <span className="text-xs text-slate-600">
+                <span className="text-xs text-[#94A3B8]">
                   {aiRecommendation.phases.length} phases •{" "}
                   {aiRecommendation.totalDurationValue}{" "}
                   {aiRecommendation.durationUnit}
                 </span>
               </div>
-              <p className="mt-2 text-sm text-slate-800">
+              <p className="mt-2 text-sm text-[#F1F5F9]">
                 {aiRecommendation.summary}
               </p>
             </div>
@@ -397,7 +397,7 @@ export function HighLevelSchedulePanel({
                 type="button"
                 onClick={() => handleGenerateAiSchedule(true)}
                 disabled={aiLoading}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-purple-300 bg-white px-3 py-1.5 text-xs font-medium text-purple-700 hover:bg-purple-50 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/40 bg-[#111827] px-3 py-1.5 text-xs font-medium text-purple-300 hover:bg-purple-900/20 disabled:opacity-50"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 Regenerate
@@ -405,7 +405,7 @@ export function HighLevelSchedulePanel({
               <button
                 type="button"
                 onClick={handleKeepCurrentSchedule}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs font-medium text-[#F1F5F9] hover:bg-[#1E2D45]"
               >
                 <X className="h-3.5 w-3.5" />
                 Keep Current Schedule
@@ -424,22 +424,22 @@ export function HighLevelSchedulePanel({
               return (
                 <div
                   key={phase.id}
-                  className="rounded-lg border border-purple-200 bg-white p-3 text-xs"
+                  className="rounded-lg border border-[#1E2D45] bg-[#111827] p-3 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">
+                    <span className="font-semibold text-[#F1F5F9]">
                       {phase.name}
                     </span>
-                    <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                    <span className="shrink-0 rounded bg-[#1E2D45] px-2 py-0.5 text-[11px] font-medium text-[#F1F5F9]">
                       {range.relativeLabel}
                     </span>
                   </div>
                   {range.calendarLabel && (
-                    <p className="mt-0.5 text-[11px] text-purple-700">
+                    <p className="mt-0.5 text-[11px] text-purple-300">
                       Tentative: {range.calendarLabel}
                     </p>
                   )}
-                  <p className="mt-1 text-slate-600">{phase.objective}</p>
+                  <p className="mt-1 text-[#94A3B8]">{phase.objective}</p>
                 </div>
               )
             })}
@@ -449,12 +449,12 @@ export function HighLevelSchedulePanel({
 
       {/* Horizontal Proportional Timeline Bar Visualization */}
       {phases.length > 0 ? (
-        <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/60 p-4">
+        <div className="space-y-3 rounded-lg border border-[#1E2D45] bg-[#0D1526] p-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[#94A3B8]">
               Delivery Timeline ({authoritativeDuration} {durationUnit})
             </h3>
-            <span className="text-[11px] text-slate-500">
+            <span className="text-[11px] text-[#94A3B8]">
               {tentativeStartDate
                 ? `Tentative start: ${tentativeStartDate}`
                 : "Relative period view"}
@@ -464,10 +464,10 @@ export function HighLevelSchedulePanel({
           <div className="overflow-x-auto">
             <div className="min-w-[640px] space-y-2">
               {/* Scale Header */}
-              <div className="grid grid-cols-[200px_1fr] items-center gap-3 text-[10px] font-medium text-slate-500">
+              <div className="grid grid-cols-[200px_1fr] items-center gap-3 text-[10px] font-medium text-[#94A3B8]">
                 <div>Phase</div>
                 <div
-                  className="grid border-b border-slate-200 pb-1"
+                  className="grid border-b border-[#1E2D45] pb-1"
                   style={{
                     gridTemplateColumns: `repeat(${authoritativeDuration}, minmax(0, 1fr))`,
                   }}
@@ -499,10 +499,10 @@ export function HighLevelSchedulePanel({
                     key={phase.id}
                     className="grid grid-cols-[200px_1fr] items-center gap-3"
                   >
-                    <div className="truncate text-xs font-medium text-slate-800">
+                    <div className="truncate text-xs font-medium text-[#F1F5F9]">
                       {phase.name}
                     </div>
-                    <div className="relative h-7 rounded bg-slate-200/70">
+                    <div className="relative h-7 rounded bg-[#1E2D45]/50">
                       <div
                         className={`absolute top-1 bottom-1 flex items-center justify-center overflow-hidden rounded px-2 text-[11px] font-medium text-white shadow-sm ${colorClass}`}
                         style={{
@@ -529,12 +529,12 @@ export function HighLevelSchedulePanel({
           </div>
         </div>
       ) : (
-        <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-center">
-          <Calendar className="mx-auto h-8 w-8 text-slate-400" />
-          <p className="mt-2 text-sm font-medium text-slate-800">
+        <div className="rounded-lg border border-dashed border-[#1E2D45] bg-[#0D1526]/50 p-8 text-center">
+          <Calendar className="mx-auto h-8 w-8 text-[#94A3B8]" />
+          <p className="mt-2 text-sm font-medium text-[#F1F5F9]">
             No high-level delivery phases defined yet
           </p>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1 text-xs text-[#94A3B8]">
             Generate an AI-recommended schedule from your accepted WBS, resources, and
             risks, or add phases manually.
           </p>
@@ -543,15 +543,15 @@ export function HighLevelSchedulePanel({
 
       {/* Display-Only Commercial Milestones Alignment Strip */}
       {billingMilestones.length > 0 && (
-        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+        <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Milestone className="h-4 w-4 text-emerald-600" />
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+              <Milestone className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#F1F5F9]">
                 Commercial Milestones (Read-Only Alignment)
               </h3>
             </div>
-            <span className="text-[11px] text-slate-500">
+            <span className="text-[11px] text-[#94A3B8]">
               Managed in Commercials tab
             </span>
           </div>
@@ -559,15 +559,15 @@ export function HighLevelSchedulePanel({
             {billingMilestones.map((m) => (
               <div
                 key={m.id}
-                className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs"
+                className="rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-2 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-slate-900">{m.title}</span>
-                  <span className="font-semibold text-emerald-700">
+                  <span className="font-medium text-[#F1F5F9]">{m.title}</span>
+                  <span className="font-semibold text-emerald-300">
                     {m.percentage}%
                   </span>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                <div className="mt-1 flex items-center justify-between text-[11px] text-[#94A3B8]">
                   <span>{m.trigger_type || "custom"}</span>
                   {typeof m.amount === "number" && (
                     <span>${Math.round(m.amount).toLocaleString()}</span>
@@ -579,11 +579,11 @@ export function HighLevelSchedulePanel({
         </div>
       )}
 
-      {/* Inline Phase Editor Modal/Drawer */}
+      {/* Inline Phase Editor */}
       {draftPhase && editingPhaseId === draftPhase.id && (
-        <div className="space-y-4 rounded-xl border border-blue-300 bg-blue-50/40 p-5">
+        <div className="space-y-4 rounded-xl border border-blue-500/40 bg-blue-900/10 p-5">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">
+            <h3 className="text-sm font-semibold text-[#F1F5F9]">
               Edit Delivery Phase
             </h3>
             <button
@@ -592,7 +592,7 @@ export function HighLevelSchedulePanel({
                 setEditingPhaseId(null)
                 setDraftPhase(null)
               }}
-              className="text-xs text-slate-500 hover:text-slate-700"
+              className="text-xs text-[#94A3B8] hover:text-[#F1F5F9]"
             >
               Cancel
             </button>
@@ -600,7 +600,7 @@ export function HighLevelSchedulePanel({
 
           <div className="grid gap-4 md:grid-cols-3">
             <div className="md:col-span-1">
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-medium text-[#94A3B8]">
                 Phase Name
               </label>
               <input
@@ -609,12 +609,12 @@ export function HighLevelSchedulePanel({
                 onChange={(e) =>
                   setDraftPhase({ ...draftPhase, name: e.target.value })
                 }
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-medium text-[#94A3B8]">
                 Start ({durationUnit === "months" ? "Month" : "Week"})
               </label>
               <input
@@ -628,12 +628,12 @@ export function HighLevelSchedulePanel({
                     startPeriod: Number(e.target.value) || 1,
                   })
                 }
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-medium text-[#94A3B8]">
                 End ({durationUnit === "months" ? "Month" : "Week"})
               </label>
               <input
@@ -647,13 +647,13 @@ export function HighLevelSchedulePanel({
                     endPeriod: Number(e.target.value) || 1,
                   })
                 }
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-medium text-[#94A3B8]">
               Objective
             </label>
             <textarea
@@ -662,13 +662,13 @@ export function HighLevelSchedulePanel({
               onChange={(e) =>
                 setDraftPhase({ ...draftPhase, objective: e.target.value })
               }
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+              className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
             />
           </div>
 
           <div className="grid gap-4 md:grid-cols-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-medium text-[#94A3B8]">
                 Deliverables (one per line)
               </label>
               <textarea
@@ -680,12 +680,12 @@ export function HighLevelSchedulePanel({
                     deliverables: parseLines(e.target.value),
                   })
                 }
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-medium text-[#94A3B8]">
                 Dependencies (one per line)
               </label>
               <textarea
@@ -697,12 +697,12 @@ export function HighLevelSchedulePanel({
                     dependencies: parseLines(e.target.value),
                   })
                 }
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-medium text-[#94A3B8]">
                 Customer Responsibilities (one per line)
               </label>
               <textarea
@@ -714,13 +714,13 @@ export function HighLevelSchedulePanel({
                     customerResponsibilities: parseLines(e.target.value),
                   })
                 }
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-medium text-[#94A3B8]">
               Acceptance Gate
             </label>
             <input
@@ -729,13 +729,13 @@ export function HighLevelSchedulePanel({
               onChange={(e) =>
                 setDraftPhase({ ...draftPhase, acceptanceGate: e.target.value })
               }
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+              className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
             />
           </div>
 
           {wbsComponents.length > 0 && (
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label className="block text-xs font-medium text-[#94A3B8]">
                 Mapped WBS Components
               </label>
               <div className="mt-1.5 flex flex-wrap gap-2">
@@ -753,8 +753,8 @@ export function HighLevelSchedulePanel({
                       }}
                       className={`rounded-md border px-2.5 py-1 text-xs ${
                         selected
-                          ? "border-blue-500 bg-blue-100 text-blue-900 font-medium"
-                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                          ? "border-blue-500 bg-blue-900/20 font-medium text-blue-300"
+                          : "border-[#1E2D45] bg-[#111827] text-[#94A3B8] hover:bg-[#1E2D45]"
                       }`}
                     >
                       {wbs.component_name}
@@ -782,7 +782,7 @@ export function HighLevelSchedulePanel({
       {/* Detailed Phase List with Requirement -> WBS -> Phase Traceability */}
       {phases.length > 0 && (
         <div className="space-y-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#94A3B8]">
             Phase Breakdown &amp; Traceability
           </h3>
           <div className="space-y-3">
@@ -797,24 +797,24 @@ export function HighLevelSchedulePanel({
               return (
                 <div
                   key={phase.id}
-                  className="rounded-lg border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300"
+                  className="rounded-lg border border-[#1E2D45] bg-[#0D1526]/50 p-4 transition-colors hover:bg-[#162032]"
                 >
                   <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="text-sm font-semibold text-slate-900">
+                        <h4 className="text-sm font-semibold text-[#F1F5F9]">
                           {phase.name}
                         </h4>
-                        <span className="rounded bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
+                        <span className="rounded bg-blue-900/20 px-2 py-0.5 text-xs font-medium text-blue-300">
                           {range.relativeLabel}
                         </span>
                         {range.calendarLabel && (
-                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
+                          <span className="rounded bg-[#1E2D45] px-2 py-0.5 text-xs text-[#94A3B8]">
                             {range.calendarLabel}
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 text-xs text-slate-600">
+                      <p className="mt-1 text-xs text-[#94A3B8]">
                         {phase.objective}
                       </p>
                     </div>
@@ -823,7 +823,7 @@ export function HighLevelSchedulePanel({
                       <button
                         type="button"
                         onClick={() => startEditingPhase(phase)}
-                        className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                        className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#111827] px-2 py-1 text-xs text-[#94A3B8] hover:bg-[#1E2D45] hover:text-[#F1F5F9]"
                       >
                         <Pencil className="h-3 w-3" />
                         Edit
@@ -831,7 +831,7 @@ export function HighLevelSchedulePanel({
                       <button
                         type="button"
                         onClick={() => handleDeletePhase(phase.id)}
-                        className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-xs text-red-600 hover:bg-red-50"
+                        className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#111827] px-2 py-1 text-xs text-red-400 hover:bg-red-900/20"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -840,8 +840,8 @@ export function HighLevelSchedulePanel({
 
                   {/* Requirement -> WBS -> Phase Traceability */}
                   {phase.wbsComponentIds.length > 0 && (
-                    <div className="mt-3 rounded-md bg-slate-50 p-2.5">
-                      <p className="text-[11px] font-medium text-slate-600">
+                    <div className="mt-3 rounded-md border border-[#1E2D45] bg-[#111827] p-2.5">
+                      <p className="text-[11px] font-medium text-[#94A3B8]">
                         Scope Traceability (Requirement → WBS → Phase)
                       </p>
                       <div className="mt-1.5 flex flex-wrap gap-2">
@@ -854,17 +854,17 @@ export function HighLevelSchedulePanel({
                           return (
                             <div
                               key={wbsId}
-                              className="inline-flex flex-wrap items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700"
+                              className="inline-flex flex-wrap items-center gap-1 rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-1 text-[11px] text-[#94A3B8]"
                             >
                               {reqIds.length > 0 && (
                                 <>
-                                  <span className="font-mono font-semibold text-indigo-700">
+                                  <span className="font-mono font-semibold text-blue-300">
                                     {reqIds.join(", ")}
                                   </span>
-                                  <ArrowRight className="h-3 w-3 text-slate-400" />
+                                  <ArrowRight className="h-3 w-3 text-[#94A3B8]" />
                                 </>
                               )}
-                              <span className="font-medium text-slate-900">
+                              <span className="font-medium text-[#F1F5F9]">
                                 {wbs.component_name}
                               </span>
                             </div>
@@ -877,51 +877,53 @@ export function HighLevelSchedulePanel({
                   {/* Details grid */}
                   <div className="mt-3 grid gap-3 text-xs md:grid-cols-3">
                     <div>
-                      <p className="font-medium text-slate-700">Deliverables</p>
+                      <p className="font-medium text-[#F1F5F9]">Deliverables</p>
                       {phase.deliverables.length > 0 ? (
-                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#94A3B8]">
                           {phase.deliverables.map((d, i) => (
                             <li key={i}>{d}</li>
                           ))}
                         </ul>
                       ) : (
-                        <p className="mt-1 text-slate-400">None specified</p>
+                        <p className="mt-1 text-[#94A3B8]/70">None specified</p>
                       )}
                     </div>
 
                     <div>
-                      <p className="font-medium text-slate-700">Dependencies</p>
+                      <p className="font-medium text-[#F1F5F9]">Dependencies</p>
                       {phase.dependencies.length > 0 ? (
-                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#94A3B8]">
                           {phase.dependencies.map((d, i) => (
                             <li key={i}>{d}</li>
                           ))}
                         </ul>
                       ) : (
-                        <p className="mt-1 text-slate-400">None specified</p>
+                        <p className="mt-1 text-[#94A3B8]/70">None specified</p>
                       )}
                     </div>
 
                     <div>
-                      <p className="font-medium text-slate-700">
+                      <p className="font-medium text-[#F1F5F9]">
                         Customer Responsibilities
                       </p>
                       {phase.customerResponsibilities.length > 0 ? (
-                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#94A3B8]">
                           {phase.customerResponsibilities.map((c, i) => (
                             <li key={i}>{c}</li>
                           ))}
                         </ul>
                       ) : (
-                        <p className="mt-1 text-slate-400">None specified</p>
+                        <p className="mt-1 text-[#94A3B8]/70">None specified</p>
                       )}
                     </div>
                   </div>
 
                   {phase.acceptanceGate && (
-                    <div className="mt-3 flex items-center gap-1.5 border-t border-slate-100 pt-2.5 text-xs text-slate-700">
-                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      <span className="font-medium">Acceptance Gate:</span>
+                    <div className="mt-3 flex items-center gap-1.5 border-t border-[#1E2D45] pt-2.5 text-xs text-[#94A3B8]">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span className="font-medium text-[#F1F5F9]">
+                        Acceptance Gate:
+                      </span>
                       <span>{phase.acceptanceGate}</span>
                     </div>
                   )}
