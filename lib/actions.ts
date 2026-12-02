@@ -5,6 +5,7 @@ import crypto from "crypto";
 import { v4 as uuidv4 } from "uuid";
 import { revalidatePath } from "next/cache";
 import { Project, ProjectStatus, WBSComponent, OverheadConfig, CustomOverhead, Resource, ResourceLoading, RateCardItem, AdditionalCost, CommercialsConfig, EstimateVersion, Assumption, Phase, PhaseTemplate, CoverageWarning, ResourceGanttData, WBSActual, PeriodCost, TrackerProject, TrackerProjectRow, ProjectActual, HealthSnapshot, StatusReport, ChangeRequest, PeriodBurn, PeriodBurnResourceEntry, ReportingCadence, BillingMilestone, MilestoneTemplate, InvoiceStatus, PipelineProject, MonthlyForecast, PipelineData, Client, ClientContact, ClientNote } from "./types";
+import type { HighLevelSchedulePhase } from "./ai-schedule-helpers";
 
 export async function getProjects() {
   try {
@@ -1208,6 +1209,7 @@ export async function createEstimateVersion(projectId: string, label: string, no
     const resourceLoading = db.prepare("SELECT rl.* FROM resource_loading rl JOIN resources r ON rl.resource_id = r.id WHERE r.project_id = ?").all(projectId);
     const additionalCosts = db.prepare("SELECT * FROM additional_costs WHERE project_id = ?").all(projectId);
     const commercialsConfig = db.prepare("SELECT * FROM commercials_config WHERE project_id = ?").get(projectId);
+    const highLevelSchedule = db.prepare("SELECT * FROM high_level_schedules WHERE project_id = ?").get(projectId);
 
     const totalHoursResult = db.prepare("SELECT COALESCE(SUM(base_hours),0) as total FROM wbs_components WHERE project_id = ?").get(projectId) as { total: number };
     const totalSPResult = db.prepare("SELECT COALESCE(SUM(CASE WHEN complexity!='spike' THEN story_points ELSE 0 END),0) as total FROM wbs_components WHERE project_id = ?").get(projectId) as { total: number };
@@ -1215,7 +1217,7 @@ export async function createEstimateVersion(projectId: string, label: string, no
     // Accurate calculation including margin, additional costs, and taxes
     const finalTotalCost = await getProjectTotalCost(projectId);
 
-    const snapshot = JSON.stringify({ wbsComponents, overheadConfig, resources, resourceLoading, additionalCosts, commercialsConfig });
+    const snapshot = JSON.stringify({ wbsComponents, overheadConfig, resources, resourceLoading, additionalCosts, commercialsConfig, highLevelSchedule });
     const id = uuidv4();
     db.prepare("INSERT INTO estimate_versions (id, project_id, version_number, version_label, snapshot, total_hours, total_cost, total_sp, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(id, projectId, versionNumber, label, snapshot, totalHoursResult.total, finalTotalCost, totalSPResult.total, notes);
@@ -1309,10 +1311,22 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
         db.prepare("UPDATE commercials_config SET margin_percent=?,rates_include_margin=?,show_margin_to_client=?,quote_narrative=? WHERE project_id=?")
           .run(cc.margin_percent, cc.rates_include_margin, cc.show_margin_to_client, cc.quote_narrative, projectId);
       }
+
+      if (snapshot.highLevelSchedule) {
+        const hls = snapshot.highLevelSchedule;
+        db.prepare(`
+          INSERT INTO high_level_schedules (id, project_id, phases_json, source, updated_at)
+          VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(project_id) DO UPDATE SET
+            phases_json = excluded.phases_json,
+            source = excluded.source,
+            updated_at = CURRENT_TIMESTAMP
+        `).run(hls.id || uuidv4(), projectId, hls.phases_json || '[]', hls.source || 'manual');
+      }
     })();
 
     try {
-      for (const seg of ["", "/estimate", "/overhead", "/resources", "/commercials", "/versions"]) {
+      for (const seg of ["", "/estimate", "/overhead", "/resources", "/commercials", "/schedule", "/versions"]) {
         revalidatePath(`/projects/${projectId}${seg}`);
       }
     } catch {}
@@ -2120,6 +2134,60 @@ export async function getAnalyticsData() {
 }
 
 // ── Phase Planning ────────────────────────────────────────────────────────────
+
+export async function getHighLevelSchedule(projectId: string): Promise<{
+  phases: HighLevelSchedulePhase[]
+  source: string | null
+  updatedAt: string | null
+}> {
+  try {
+    const db = getDb();
+    const row = db.prepare(
+      "SELECT phases_json, source, updated_at FROM high_level_schedules WHERE project_id = ?"
+    ).get(projectId) as { phases_json: string; source: string | null; updated_at: string | null } | undefined;
+    if (!row) return { phases: [], source: null, updatedAt: null };
+    const parsed = JSON.parse(row.phases_json || "[]");
+    return {
+      phases: Array.isArray(parsed) ? parsed : [],
+      source: row.source,
+      updatedAt: row.updated_at,
+    };
+  } catch (error) {
+    console.error("Failed to fetch high-level schedule:", error);
+    return { phases: [], source: null, updatedAt: null };
+  }
+}
+
+export async function saveHighLevelSchedule(
+  projectId: string,
+  phases: HighLevelSchedulePhase[],
+  source: "ai" | "manual" = "manual"
+): Promise<{ success: boolean; count: number }> {
+  try {
+    const db = getDb();
+    const id = uuidv4();
+    const safePhases = Array.isArray(phases) ? phases : [];
+    db.prepare(`
+      INSERT INTO high_level_schedules (id, project_id, phases_json, source, updated_at)
+      VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(project_id) DO UPDATE SET
+        phases_json = excluded.phases_json,
+        source = excluded.source,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(id, projectId, JSON.stringify(safePhases), source);
+
+    try {
+      revalidatePath(`/projects/${projectId}/schedule`);
+      revalidatePath(`/projects/${projectId}/review`);
+      revalidatePath(`/projects/${projectId}/summary`);
+    } catch {}
+
+    return { success: true, count: safePhases.length };
+  } catch (error) {
+    console.error("Failed to save high-level schedule:", error);
+    throw error;
+  }
+}
 
 export async function getProjectPhases(projectId: string): Promise<Phase[]> {
   try {

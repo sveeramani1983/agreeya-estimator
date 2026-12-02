@@ -173,6 +173,18 @@ export function getDb() {
           )
         `);
 
+        // High-Level Delivery Schedule MVP table
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS high_level_schedules (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL UNIQUE,
+            phases_json TEXT NOT NULL DEFAULT '[]',
+            source TEXT DEFAULT 'manual',
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+          )
+        `);
+
         // Phase templates table
         db.exec(`
           CREATE TABLE IF NOT EXISTS phase_templates (

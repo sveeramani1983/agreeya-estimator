@@ -5,6 +5,7 @@ import {
   getLaborCosts,
   getAdditionalCosts,
   getCommercialsConfig,
+  getBillingMilestones,
 } from "@/lib/actions"
 import { getClientIntelligence } from "@/lib/intelligence"
 import { RateCardItem, TriggerType } from "@/lib/types"
@@ -14,6 +15,12 @@ import {
   type DurationRecommendationData,
 } from "@/lib/ai-duration-helpers"
 export type { DurationRecommendationData }
+import {
+  buildScheduleContextHash,
+  validateAndNormalizeSchedulePhases,
+  type ScheduleRecommendationData,
+} from "@/lib/ai-schedule-helpers"
+export type { ScheduleRecommendationData }
 import { format, addWeeks, addMonths, parseISO, eachWeekOfInterval, eachMonthOfInterval } from "date-fns"
 import crypto from "crypto"
 
@@ -130,7 +137,13 @@ export async function POST(
     const tab = body.tab || "overhead"
     const regenerate = Boolean(body.regenerate)
 
-    if (tab !== "overhead" && tab !== "duration" && tab !== "resources" && tab !== "commercials") {
+    if (
+      tab !== "overhead" &&
+      tab !== "duration" &&
+      tab !== "resources" &&
+      tab !== "commercials" &&
+      tab !== "schedule"
+    ) {
       return Response.json(
         { success: false, error: `AI recommendation for tab '${tab}' is not supported yet.` },
         { status: 400 }
@@ -1407,6 +1420,256 @@ Output ONLY valid JSON matching this structure:
       `).run(id, projectId, "commercials", contextHash, JSON.stringify(recommendationData))
 
       console.log(`[AI Copilot] Cached commercials recommendation for project ${projectId}`)
+
+      return Response.json({
+        status: "ready",
+        cached: false,
+        data: recommendationData,
+      })
+    }
+
+    // =========================================================================
+    // TAB: SCHEDULE
+    // =========================================================================
+    if (tab === "schedule") {
+      const totalEstimatedHours = await getFinalEstimatedHours(projectId)
+
+      if (totalEstimatedHours <= 0 || components.length === 0) {
+        return Response.json({
+          status: "paused",
+          reason:
+            "No accepted WBS effort found. Please add or accept WBS components before generating a delivery schedule.",
+          missing: ["Accepted WBS components & effort"],
+        })
+      }
+
+      const durationUnit: "weeks" | "months" =
+        project.timeline_duration_unit === "months" ? "months" : "weeks"
+
+      let totalDurationValue =
+        project.timeline_duration_value && project.timeline_duration_value > 0
+          ? Math.round(project.timeline_duration_value)
+          : 0
+
+      if (totalDurationValue <= 0 && project.timeline_start && project.timeline_end) {
+        try {
+          const start = parseISO(project.timeline_start)
+          const end = parseISO(project.timeline_end)
+          if (!isNaN(start.getTime()) && !isNaN(end.getTime()) && end >= start) {
+            if (durationUnit === "months") {
+              totalDurationValue = Math.max(1, eachMonthOfInterval({ start, end }).length)
+            } else {
+              totalDurationValue = Math.max(1, eachWeekOfInterval({ start, end }).length)
+            }
+          }
+        } catch {
+          // ignore invalid dates
+        }
+      }
+
+      if (totalDurationValue <= 0) {
+        return Response.json({
+          status: "paused",
+          reason:
+            "Authoritative project duration is not configured. Please accept or set the project duration in Resources first.",
+          missing: ["Authoritative project duration"],
+        })
+      }
+
+      const wbsSignature = [...components]
+        .map((c) => ({
+          id: c.id,
+          name: c.component_name,
+          category: c.category || "Uncategorized",
+          hours: c.base_hours || 0,
+          complexity: c.complexity || "medium",
+          confidence: c.confidence_level || "medium",
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id))
+
+      const resourceRows = db
+        .prepare(
+          `SELECT COALESCE(r.role, r.name) as role, COALESCE(r.location, 'offshore') as location, COALESCE(SUM(rl.hours), 0) as total_hours
+           FROM resources r
+           LEFT JOIN resource_loading rl ON rl.resource_id = r.id
+           WHERE r.project_id = ?
+           GROUP BY r.id, r.role, r.name, r.location
+           ORDER BY role ASC`
+        )
+        .all(projectId) as Array<{ role: string; location: string; total_hours: number }>
+
+      const resourceSignature = resourceRows.map((r) => ({
+        role: r.role,
+        location: r.location,
+        hours: Math.round((r.total_hours || 0) * 100) / 100,
+      }))
+
+      const assumptionsRisks = db
+        .prepare("SELECT type, title, description, impact FROM assumptions WHERE project_id = ?")
+        .all(projectId) as Array<{
+        type: string
+        title: string
+        description: string | null
+        impact: string | null
+      }>
+
+      const risks = assumptionsRisks.filter((a) => (a.type || "").toLowerCase() === "risk")
+      const assumptions = assumptionsRisks.filter((a) => (a.type || "").toLowerCase() !== "risk")
+
+      const milestones = await getBillingMilestones(projectId)
+      const milestoneTitles = milestones.map((m) => `${m.title} (${m.percentage}%)`).sort()
+
+      const contextHash = buildScheduleContextHash({
+        totalDurationValue,
+        durationUnit,
+        timelineStart: project.timeline_start || null,
+        totalEstimatedHours,
+        constructionHours,
+        wbsSignature,
+        resourceSignature,
+        riskTitles: risks.map((r) => r.title).sort(),
+        assumptionTitles: assumptions.map((a) => a.title).sort(),
+        milestoneTitles,
+      })
+
+      const cachedRow = db
+        .prepare("SELECT context_hash, recommendation_json FROM project_ai_recommendations WHERE project_id = ? AND tab = ?")
+        .get(projectId, "schedule") as { context_hash: string; recommendation_json: string } | undefined
+
+      if (!regenerate && cachedRow && cachedRow.context_hash === contextHash) {
+        try {
+          const parsedCached = JSON.parse(cachedRow.recommendation_json) as ScheduleRecommendationData
+          return Response.json({
+            status: "ready",
+            cached: true,
+            data: parsedCached,
+          })
+        } catch {
+          // fall through to regenerate if cache JSON is corrupt
+        }
+      }
+
+      const unitLabel = durationUnit === "months" ? "Month" : "Week"
+      const wbsListText = wbsSignature
+        .map(
+          (w) =>
+            `- ID: "${w.id}" | Name: "${w.name}" | Category: ${w.category} | Hours: ${w.hours}h | Complexity: ${w.complexity} | Confidence: ${w.confidence}`
+        )
+        .join("\n")
+
+      const resourceListText =
+        resourceSignature.length > 0
+          ? resourceSignature.map((r) => `- ${r.role} (${r.location}): ${r.hours}h`).join("\n")
+          : "No resource roster configured yet."
+
+      const riskListText =
+        risks.length > 0
+          ? risks.map((r) => `- ${r.title} (${r.impact || "medium"}): ${r.description || ""}`).join("\n")
+          : "None recorded."
+
+      const assumptionListText =
+        assumptions.length > 0
+          ? assumptions.map((a) => `- ${a.title}: ${a.description || ""}`).join("\n")
+          : "None recorded."
+
+      const milestoneListText =
+        milestones.length > 0
+          ? milestones.map((m) => `- ${m.title}: ${m.percentage}% (${m.trigger_type || "custom"})`).join("\n")
+          : "None configured."
+
+      const schedulePrompt = `You are a Principal Delivery Architect creating a proposal-level High-Level Implementation Schedule for a software delivery estimate.
+
+PROJECT CONTEXT:
+- Project Name: ${project.name}
+- Client: ${project.client_name || "Customer"}
+- Summary: ${project.executive_summary || project.description || "Enterprise software delivery engagement"}
+- Authoritative Total Duration: ${totalDurationValue} ${durationUnit} (periods 1 through ${totalDurationValue})
+- Total Estimated Effort: ${Math.round(totalEstimatedHours)} hours (WBS construction: ${Math.round(constructionHours)}h)
+
+ACCEPTED WBS COMPONENTS (use ONLY these exact IDs in wbsComponentIds):
+${wbsListText}
+
+RESOURCE PLAN:
+${resourceListText}
+
+RISKS:
+${riskListText}
+
+ASSUMPTIONS:
+${assumptionListText}
+
+COMMERCIAL MILESTONES (display/alignment context only — do NOT alter percentages or amounts):
+${milestoneListText}
+
+INSTRUCTIONS:
+1. Propose 5 to 7 high-level delivery phases covering the full delivery lifecycle (e.g., Mobilization & Discovery, Architecture & Core Foundation, Feature Implementation Streams, Integration & Hardening, UAT & Training, Production Cutover & Hypercare).
+2. Use ONLY relative ${unitLabel} numbers from 1 to ${totalDurationValue} for startPeriod and endPeriod (1 <= startPeriod <= endPeriod <= ${totalDurationValue}).
+3. Overlapping phases are allowed and encouraged when build/testing workstreams run in parallel.
+4. NEVER invent calendar dates (no months, years, or specific dates).
+5. Map each phase to relevant WBS component IDs using ONLY the exact IDs listed above.
+6. Include concise, proposal-ready deliverables, dependencies, customerResponsibilities, and an acceptanceGate for each phase.
+
+Return ONLY valid JSON matching this schema:
+{
+  "summary": "1-2 sentence executive overview of the delivery cadence and risk mitigation approach.",
+  "phases": [
+    {
+      "id": "phase-1",
+      "name": "Phase Name",
+      "objective": "Concise 1-sentence phase objective",
+      "startPeriod": 1,
+      "endPeriod": 2,
+      "wbsComponentIds": ["exact-wbs-id"],
+      "deliverables": ["Concrete deliverable 1", "Concrete deliverable 2"],
+      "dependencies": ["Prerequisite or dependency"],
+      "customerResponsibilities": ["Customer sign-off or access action"],
+      "acceptanceGate": "Clear phase exit criteria"
+    }
+  ]
+}`
+
+      const aiResponse = await callNvidiaWithRetry(schedulePrompt, {
+        temperature: 0.25,
+        maxTokens: 3000,
+      })
+
+      const rawParsed = extractCleanJson(aiResponse) as {
+        summary?: unknown
+        phases?: unknown
+      }
+
+      const normalizedPhases = validateAndNormalizeSchedulePhases(
+        rawParsed?.phases,
+        components.map((c) => ({ id: c.id, component_name: c.component_name })),
+        totalDurationValue,
+        durationUnit
+      )
+
+      if (normalizedPhases.length === 0) {
+        throw new Error("AI response could not be processed into valid delivery phases.")
+      }
+
+      const summaryText =
+        typeof rawParsed?.summary === "string" && rawParsed.summary.trim()
+          ? rawParsed.summary.trim().slice(0, 600)
+          : `Preliminary ${totalDurationValue}-${durationUnit} delivery schedule structured across ${normalizedPhases.length} phases covering ${components.length} WBS components.`
+
+      const recommendationData: ScheduleRecommendationData = {
+        summary: summaryText,
+        totalDurationValue,
+        durationUnit,
+        phases: normalizedPhases,
+      }
+
+      const id = crypto.randomUUID()
+      db.prepare(`
+        INSERT INTO project_ai_recommendations (id, project_id, tab, context_hash, recommendation_json, created_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(project_id, tab) DO UPDATE SET
+          context_hash = excluded.context_hash,
+          recommendation_json = excluded.recommendation_json,
+          created_at = CURRENT_TIMESTAMP
+      `).run(id, projectId, "schedule", contextHash, JSON.stringify(recommendationData))
 
       return Response.json({
         status: "ready",

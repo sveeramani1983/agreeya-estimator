@@ -1,6 +1,9 @@
 "use client"
 
 import { useState, useCallback, useMemo, useRef, useEffect } from "react"
+import { HighLevelSchedulePanel } from "@/components/high-level-schedule-panel"
+import type { HighLevelSchedulePhase } from "@/lib/ai-schedule-helpers"
+import type { WBSComponent, BillingMilestone } from "@/lib/types"
 import {
   DndContext,
   PointerSensor,
@@ -197,6 +200,13 @@ interface ScheduleWorkspaceProps {
   templates: PhaseTemplate[]
   ganttData: ResourceGanttData
   coverageWarnings: CoverageWarning[]
+  initialHighLevelSchedule?: {
+    phases: HighLevelSchedulePhase[]
+    source: string | null
+    updatedAt: string | null
+  } | null
+  wbsComponents?: WBSComponent[]
+  billingMilestones?: BillingMilestone[]
 }
 
 interface TooltipState {
@@ -1053,6 +1063,9 @@ export function ScheduleWorkspace({
   templates,
   ganttData,
   coverageWarnings,
+  initialHighLevelSchedule = null,
+  wbsComponents = [],
+  billingMilestones = [],
 }: ScheduleWorkspaceProps) {
   const [phases, setPhases] = useState<Phase[]>(initialPhases)
   const [activeView, setActiveView] = useState<"phase" | "resource">("phase")
@@ -1190,6 +1203,13 @@ export function ScheduleWorkspace({
 
   return (
     <div className="flex flex-col gap-4 pb-8" style={{ color: "var(--text-primary)" }}>
+
+      <HighLevelSchedulePanel
+        project={project}
+        initialSchedule={initialHighLevelSchedule}
+        wbsComponents={wbsComponents}
+        billingMilestones={billingMilestones}
+      />
 
       {/* ── Header ─────────────────────────────────────────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-3">
