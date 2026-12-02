@@ -1,5 +1,5 @@
 import Link from "next/link"
-import { FileText, Activity, TrendingUp, ArrowRight, CheckCircle2, AlertCircle, FileSearch } from "lucide-react"
+import { FileText, TrendingUp, ArrowRight, CheckCircle2, AlertCircle } from "lucide-react"
 import type {
   EstimatorStats,
   TrackerStats,
@@ -47,7 +47,7 @@ interface Props {
   recentActivity: ActivityItem[]
 }
 
-export function Homepage({ firstName, estimatorStats, trackerStats, pipelineStats, alerts, recentActivity }: Props) {
+export function Homepage({ firstName, estimatorStats, pipelineStats, alerts, recentActivity }: Props) {
   const now = new Date()
   const hour = now.getHours()
   const greeting = getGreeting(hour)
@@ -69,8 +69,8 @@ export function Homepage({ firstName, estimatorStats, trackerStats, pipelineStat
         </p>
       </div>
 
-      {/* ── Three workspace cards ── */}
-      <div className="grid gap-6 lg:grid-cols-3">
+      {/* ── Primary workspace cards ── */}
+      <div className="grid gap-6 lg:grid-cols-2">
         {/* Estimator card */}
         <Link href="/estimator" className="group block rounded-xl border p-6 transition-all duration-200 hover:-translate-y-0.5" style={{
           background: "var(--bg-card)",
@@ -105,51 +105,6 @@ export function Homepage({ firstName, estimatorStats, trackerStats, pipelineStat
           </div>
           <div className="flex items-center gap-1.5 text-sm font-semibold text-blue-500 group-hover:gap-3 transition-all">
             Open Estimator <ArrowRight className="h-4 w-4" />
-          </div>
-        </Link>
-
-        {/* Tracker card */}
-        <Link href="/tracker" className="group block rounded-xl border p-6 transition-all duration-200 hover:-translate-y-0.5" style={{
-          background: "var(--bg-card)",
-          borderColor: "var(--border-primary)",
-          borderTopWidth: 3,
-          borderTopColor: "#059669",
-        }}>
-          <div className="flex items-center gap-3 mb-4">
-            <div className="h-10 w-10 rounded-lg flex items-center justify-center" style={{ background: "rgba(5,150,105,0.12)" }}>
-              <Activity className="h-5 w-5 text-emerald-500" />
-            </div>
-            <div>
-              <p className="font-bold text-base" style={{ color: "var(--text-primary)" }}>Project Tracker</p>
-              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>Delivery and actuals</p>
-            </div>
-          </div>
-          <div className="space-y-2 mb-5">
-            <div className="flex justify-between text-sm">
-              <span style={{ color: "var(--text-secondary)" }}>Active Projects</span>
-              <span className="font-bold" style={{ color: "var(--text-primary)" }}>{trackerStats.activeProjects}</span>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span style={{ color: "var(--text-secondary)" }}>🔴 At Risk</span>
-              <span className="font-bold" style={{ color: trackerStats.atRisk > 0 ? "#DC2626" : "var(--text-primary)" }}>
-                {trackerStats.atRisk}
-              </span>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span style={{ color: "var(--text-secondary)" }}>🟡 Needs Attention</span>
-              <span className="font-bold" style={{ color: trackerStats.needsAttention > 0 ? "#D97706" : "var(--text-primary)" }}>
-                {trackerStats.needsAttention}
-              </span>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span style={{ color: "var(--text-secondary)" }}>🟢 On Track</span>
-              <span className="font-bold" style={{ color: trackerStats.onTrack > 0 ? "#059669" : "var(--text-primary)" }}>
-                {trackerStats.onTrack}
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 text-sm font-semibold text-emerald-500 group-hover:gap-3 transition-all">
-            Open Tracker <ArrowRight className="h-4 w-4" />
           </div>
         </Link>
 
@@ -198,7 +153,6 @@ export function Homepage({ firstName, estimatorStats, trackerStats, pipelineStat
         {[
           { label: "+ New Estimate", href: "/estimator" },
           { label: "+ New Project", href: "/projects" },
-          { label: "Analyze RFP", href: "/intelligence/rfp-analyzer", icon: FileSearch },
           { label: "View Pipeline", href: "/pipeline" },
         ].map(({ label, href }) => (
           <Link

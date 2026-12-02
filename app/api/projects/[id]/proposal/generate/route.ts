@@ -1,12 +1,14 @@
 import {
-  callNvidiaWithRetry,
+  callNvidiaWithRetryMetadata,
   classifyNvidiaError,
   NVIDIA_MODEL_ID,
+  NvidiaRetryFailureError,
   sanitizeAiError,
 } from "@/lib/ai-provider"
 import {
   getProposalSections,
   getProposalSourceSnapshot,
+  recordAiUsageEvent,
   saveProposalSection,
 } from "@/lib/actions"
 import {
@@ -23,11 +25,12 @@ export async function POST(
   const { id: projectId } = await params
   const startedAt = Date.now()
   let sectionKey = ""
+  let regenerate = false
 
   try {
     const body = await request.json().catch(() => ({}))
     sectionKey = typeof body.sectionKey === "string" ? body.sectionKey.trim() : ""
-    const regenerate = Boolean(body.regenerate)
+    regenerate = Boolean(body.regenerate)
 
     const def = PROPOSAL_SECTION_DEFINITIONS.find((d) => d.key === sectionKey)
     if (!def) {
@@ -62,15 +65,33 @@ export async function POST(
       existing.generated_text &&
       existing.context_hash === contextHash
     ) {
+      const elapsedMs = Date.now() - startedAt
+      await recordAiUsageEvent({
+        projectId,
+        workflow: "proposal_section_generation",
+        operation: "cached_response",
+        sectionKey,
+        provider: "nvidia-nim",
+        model: NVIDIA_MODEL_ID,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        usageSource: "unavailable",
+        elapsedMs,
+        attempts: 0,
+        result: "success",
+        cached: true,
+        regenerated: false,
+      })
       const usage: ProposalGenerationUsage = {
         projectId,
         sectionKey,
         provider: "nvidia-nim",
         model: NVIDIA_MODEL_ID,
-        inputTokens: null,
-        outputTokens: null,
-        totalTokens: null,
-        elapsedMs: Date.now() - startedAt,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        elapsedMs,
         result: "success",
       }
       return Response.json({
@@ -103,14 +124,14 @@ STRICT GROUNDING & CUSTOMER-FACING PROSE RULES:
 5. Write polished, customer-facing proposal prose. Do NOT expose internal estimator terminology such as context hashes, database IDs, AI confidence internals, model/provider details, or raw internal estimator mechanics.
 6. Output plain text with clean section paragraphs and bullet points (no JSON wrapper, no HTML tags).`
 
-    const rawText = await callNvidiaWithRetry(prompt, {
+    const aiResult = await callNvidiaWithRetryMetadata(prompt, {
       systemPrompt:
         "You are a Principal Proposal Architect. Write concise, accurate, grounded proposal prose using ONLY the provided project data.",
       temperature: 0.2,
       maxTokens: 2048,
     })
 
-    const generatedText = rawText.trim()
+    const generatedText = aiResult.text.trim()
     if (!generatedText) {
       throw new Error("AI response returned empty message content")
     }
@@ -123,15 +144,33 @@ STRICT GROUNDING & CUSTOMER-FACING PROSE RULES:
       markGeneratedNow: true,
     })
 
+    await recordAiUsageEvent({
+      projectId,
+      workflow: "proposal_section_generation",
+      operation: regenerate ? "regenerate" : "generate",
+      sectionKey,
+      provider: aiResult.provider,
+      model: aiResult.model,
+      inputTokens: aiResult.usage.inputTokens,
+      outputTokens: aiResult.usage.outputTokens,
+      totalTokens: aiResult.usage.totalTokens,
+      usageSource: aiResult.usageSource,
+      elapsedMs: aiResult.elapsedMs,
+      attempts: aiResult.attempts,
+      result: "success",
+      cached: false,
+      regenerated: regenerate,
+    })
+
     const usage: ProposalGenerationUsage = {
       projectId,
       sectionKey,
-      provider: "nvidia-nim",
-      model: NVIDIA_MODEL_ID,
-      inputTokens: null,
-      outputTokens: null,
-      totalTokens: null,
-      elapsedMs: Date.now() - startedAt,
+      provider: aiResult.provider,
+      model: aiResult.model,
+      inputTokens: aiResult.usage.inputTokens,
+      outputTokens: aiResult.usage.outputTokens,
+      totalTokens: aiResult.usage.totalTokens,
+      elapsedMs: aiResult.elapsedMs,
       result: "success",
     }
 
@@ -149,6 +188,31 @@ STRICT GROUNDING & CUSTOMER-FACING PROSE RULES:
     const safe = sanitizeAiError(err)
     console.error(`[Proposal AI] Error generating section '${sectionKey}':`, classified)
 
+    const attempts = err instanceof NvidiaRetryFailureError ? err.attempts : 1
+    const elapsedMs =
+      err instanceof NvidiaRetryFailureError ? err.elapsedMs : Date.now() - startedAt
+
+    if (sectionKey) {
+      await recordAiUsageEvent({
+        projectId,
+        workflow: "proposal_section_generation",
+        operation: regenerate ? "regenerate" : "generate",
+        sectionKey,
+        provider: "nvidia-nim",
+        model: NVIDIA_MODEL_ID,
+        inputTokens: null,
+        outputTokens: null,
+        totalTokens: null,
+        usageSource: "unavailable",
+        elapsedMs,
+        attempts,
+        result: "error",
+        errorCategory: safe.category,
+        cached: false,
+        regenerated: regenerate,
+      })
+    }
+
     const usage: ProposalGenerationUsage = {
       projectId,
       sectionKey,
@@ -157,7 +221,7 @@ STRICT GROUNDING & CUSTOMER-FACING PROSE RULES:
       inputTokens: null,
       outputTokens: null,
       totalTokens: null,
-      elapsedMs: Date.now() - startedAt,
+      elapsedMs,
       result: "error",
     }
 

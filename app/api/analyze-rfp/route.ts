@@ -6,11 +6,13 @@ import {
   NVIDIA_RETRY_BACKOFF_MS,
   AiConfigError,
   AiResponseFormatError,
-  callNvidiaWithTimeout,
+  callNvidiaWithTimeoutMetadata,
   classifyNvidiaError,
   sanitizeAiError,
   extractCleanJson,
+  type NvidiaCallResult,
 } from "@/lib/ai-provider"
+import { recordAiUsageEvent } from "@/lib/actions"
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10 MB
 const MAX_TEXT_LENGTH = 25000
@@ -369,6 +371,7 @@ export async function POST(request: Request) {
   let rawPastedText: string | null = null
   let filename = "pasted-text.txt"
   let fileSize = 0
+  let projectId: string | null = null
 
   try {
     const formData = await request.formData()
@@ -376,6 +379,10 @@ export async function POST(request: Request) {
 
     const file = formData.get("file") as File | null
     const pastedText = formData.get("text") as string | null
+    const rawProjectId = formData.get("projectId")
+    if (typeof rawProjectId === "string" && rawProjectId.trim()) {
+      projectId = rawProjectId.trim()
+    }
 
     console.log("[RFP] File received:", file?.name, file?.size)
     console.log("[RFP] Text received length:", pastedText?.length)
@@ -486,18 +493,23 @@ export async function POST(request: Request) {
     console.warn("[RFP] Failed to load component_library:", dbErr)
   }
 
+  const batchStart = Date.now()
   try {
     const promptText = buildPrompt(truncatedText, libraryItems)
     let responseText = ""
+    let aiResult: NvidiaCallResult | null = null
+    let attemptsUsed = 0
 
     for (let attempt = 1; attempt <= NVIDIA_MAX_ATTEMPTS; attempt++) {
+      attemptsUsed = attempt
       const attemptStart = Date.now()
       console.log(
         `[RFP] Sending to NVIDIA NIM (${NVIDIA_MODEL_ID}, attempt ${attempt}/${NVIDIA_MAX_ATTEMPTS}, timeout ${NVIDIA_TIMEOUT_MS}ms), text length: ${truncatedText.length}, library items: ${libraryItems.length}`
       )
 
       try {
-        responseText = await callNvidiaWithTimeout(nvidiaApiKey, promptText, NVIDIA_TIMEOUT_MS)
+        aiResult = await callNvidiaWithTimeoutMetadata(nvidiaApiKey, promptText, NVIDIA_TIMEOUT_MS)
+        responseText = aiResult.text
         const elapsedMs = Date.now() - attemptStart
         console.log(
           `[RFP] NVIDIA NIM response received on attempt ${attempt}/${NVIDIA_MAX_ATTEMPTS} in ${elapsedMs}ms, length: ${responseText.length}`
@@ -520,6 +532,23 @@ export async function POST(request: Request) {
         }
 
         const safe = sanitizeAiError(attemptErr)
+        await recordAiUsageEvent({
+          projectId,
+          workflow: "scope_analysis",
+          operation: "generate",
+          provider: "nvidia-nim",
+          model: NVIDIA_MODEL_ID,
+          inputTokens: null,
+          outputTokens: null,
+          totalTokens: null,
+          usageSource: "unavailable",
+          elapsedMs: Date.now() - batchStart,
+          attempts: attemptsUsed,
+          result: "error",
+          errorCategory: safe.category,
+          cached: false,
+          regenerated: false,
+        })
         return Response.json(
           {
             success: false,
@@ -545,6 +574,23 @@ export async function POST(request: Request) {
         `[RFP] NVIDIA NIM failure | category=JSON_PARSE_ERROR | responseLength=${responseText.length} | message=${parseMsg}`
       )
       const safe = sanitizeAiError(new AiResponseFormatError())
+      await recordAiUsageEvent({
+        projectId,
+        workflow: "scope_analysis",
+        operation: "generate",
+        provider: aiResult?.provider || "nvidia-nim",
+        model: aiResult?.model || NVIDIA_MODEL_ID,
+        inputTokens: aiResult?.usage.inputTokens ?? null,
+        outputTokens: aiResult?.usage.outputTokens ?? null,
+        totalTokens: aiResult?.usage.totalTokens ?? null,
+        usageSource: aiResult?.usageSource ?? "unavailable",
+        elapsedMs: Date.now() - batchStart,
+        attempts: attemptsUsed,
+        result: "error",
+        errorCategory: safe.category,
+        cached: false,
+        regenerated: false,
+      })
       return Response.json(
         {
           success: false,
@@ -554,6 +600,23 @@ export async function POST(request: Request) {
         { status: safe.httpStatus }
       )
     }
+
+    await recordAiUsageEvent({
+      projectId,
+      workflow: "scope_analysis",
+      operation: "generate",
+      provider: aiResult?.provider || "nvidia-nim",
+      model: aiResult?.model || NVIDIA_MODEL_ID,
+      inputTokens: aiResult?.usage.inputTokens ?? null,
+      outputTokens: aiResult?.usage.outputTokens ?? null,
+      totalTokens: aiResult?.usage.totalTokens ?? null,
+      usageSource: aiResult?.usageSource ?? "unavailable",
+      elapsedMs: Date.now() - batchStart,
+      attempts: attemptsUsed,
+      result: "success",
+      cached: false,
+      regenerated: false,
+    })
 
     if (analysis && Array.isArray(analysis.suggestedWBS)) {
       analysis.suggestedWBS = reconcileSuggestedWBS(

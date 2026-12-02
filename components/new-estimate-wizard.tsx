@@ -386,7 +386,7 @@ export function NewEstimateWizard({
           ) : (
             <Button className="bg-sidebar hover:bg-sidebar-accent text-white gap-2 shadow-sm font-semibold text-sm">
               <Plus className="h-4 w-4" />
-              New Estimate
+              New Response
             </Button>
           )
         }
@@ -401,11 +401,11 @@ export function NewEstimateWizard({
                   Step {step} of 2
                 </Badge>
                 <span className="text-xs text-muted-foreground">
-                  {step === 1 ? "Select Initiation Method" : "Configure Estimate Details"}
+                  {step === 1 ? "Select Initiation Method" : "Configure Response Details"}
                 </span>
               </div>
               <DialogTitle className="text-xl font-black text-foreground">
-                {step === 1 ? "How would you like to start?" : "New Estimate Setup"}
+                {step === 1 ? "How would you like to start?" : "New Response Setup"}
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground">
                 {step === 1
@@ -413,8 +413,8 @@ export function NewEstimateWizard({
                   : method === "rfp"
                   ? "Upload RFP documents or requirements for AI scope extraction."
                   : method === "template"
-                  ? "Select a previous estimate or preset template to duplicate."
-                  : "Enter client and bid details for a bespoke manual estimate."}
+                  ? "Select a previous response or preset template to duplicate."
+                  : "Enter client and pursuit details for a bespoke manual response."}
               </DialogDescription>
             </div>
 
@@ -470,7 +470,7 @@ export function NewEstimateWizard({
               <div className="space-y-1 flex-1">
                 <div className="flex items-center justify-between">
                   <p className="text-sm font-bold text-foreground group-hover:text-primary transition-colors">
-                    From Template or Previous Estimate
+                    From Template or Previous Response
                   </p>
                   <Badge variant="outline" className="text-[10px] border-[#1E2D45] text-zinc-400">
                     Fastest
@@ -494,7 +494,7 @@ export function NewEstimateWizard({
               <div className="space-y-1 flex-1">
                 <div className="flex items-center justify-between">
                   <p className="text-sm font-bold text-foreground group-hover:text-primary transition-colors">
-                    Blank Estimate (Manual)
+                    Blank Response (Manual)
                   </p>
                   <Badge variant="outline" className="text-[10px] border-[#1E2D45] text-zinc-400">
                     Custom

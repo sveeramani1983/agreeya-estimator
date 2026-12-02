@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { FileSearch, Calculator, Users, Settings, DollarSign, FileText, FileCheck2, History, ShieldAlert, Calendar } from "lucide-react"
+import { FileSearch, Calculator, Users, Settings, DollarSign, FileText, FileCheck2, BarChart3, History, ShieldAlert, Calendar } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface ProjectTabsProps {
@@ -21,11 +21,12 @@ export function ProjectTabs({ projectId, riskCount }: ProjectTabsProps) {
     { value: "overhead",    label: "Overhead",    Icon: Settings                     },
     { value: "resources",   label: "Resources",   Icon: Users                        },
     { value: "commercials", label: "Commercials", Icon: DollarSign                   },
-    { value: "schedule",    label: "Schedule",    Icon: Calendar                     },
-    { value: "risks",       label: "Risks",       Icon: ShieldAlert, badge: riskCount },
-    { value: "review",      label: "Review",      Icon: FileText                     },
-    { value: "proposal",    label: "Proposal",    Icon: FileCheck2                   },
-    { value: "versions",    label: "Versions",    Icon: History                      },
+    { value: "schedule",     label: "Schedule",            Icon: Calendar                     },
+    { value: "risks",        label: "Risks & Assumptions", Icon: ShieldAlert, badge: riskCount },
+    { value: "proposal",     label: "Proposal",            Icon: FileCheck2                   },
+    { value: "review",       label: "Review & Approval",   Icon: FileText                     },
+    { value: "ai-analytics", label: "AI Analytics",        Icon: BarChart3                    },
+    { value: "versions",     label: "Versions & History",  Icon: History                      },
   ]
 
   return (

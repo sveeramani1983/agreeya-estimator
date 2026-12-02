@@ -12,41 +12,153 @@ import {
   type ProposalSectionStatus,
   type ProposalSourceSnapshot,
 } from "./proposal-helpers";
+import {
+  computeModelCost,
+  type AiModelPricingConfig,
+  type AiOperationName,
+  type AiUsageEventRecord,
+  type AiWorkflowName,
+  type PresalesBaselineRecord,
+} from "./ai-analytics-helpers";
+import type { UsageSource } from "./ai-provider";
+import { calcRiskScore } from "./risks-assumptions-helpers";
+import {
+  buildProposalSectionViews,
+  computeProposalReadiness,
+} from "./proposal-helpers";
+import { aggregateAiAnalytics } from "./ai-analytics-helpers";
+import {
+  evaluateReviewReadiness,
+  type ResponseApprovalRecord,
+} from "./review-approval-helpers";
+import {
+  computeSummaryFromSnapshot,
+  type ParsedVersionSnapshot,
+} from "./versions-history-helpers";
+import {
+  calculateCommercialQuotedValue,
+  calculateWeightedPursuitValue,
+  calculateWinRateYTD,
+} from "./commercial-pricing";
+
+interface AuthoritativeProjectFinancials {
+  laborCost: number;
+  additionalCostsTotal: number;
+  marginPercent: number;
+  ratesIncludeMargin: boolean;
+  quotedPrice: number;
+}
+
+/**
+ * Computes authoritative Labor Cost and Quoted Price for every project in one pass
+ * using the exact Commercials pricing rules (`calculateCommercialQuotedValue`).
+ */
+function getAuthoritativePortfolioFinancials(
+  db: ReturnType<typeof getDb>
+): Map<string, AuthoritativeProjectFinancials> {
+  const projectRows = db
+    .prepare("SELECT id, loading_period_type, tax_percent, tax_mode FROM projects")
+    .all() as Array<{
+      id: string;
+      loading_period_type: string | null;
+      tax_percent: number | null;
+      tax_mode: string | null;
+    }>;
+
+  const laborRows = db
+    .prepare(`
+      SELECT
+        p.id as project_id,
+        COALESCE(SUM(rl.hours * r.rate_per_hour), 0) as labor_cost
+      FROM projects p
+      LEFT JOIN resources r ON r.project_id = p.id
+      LEFT JOIN resource_loading rl
+        ON rl.resource_id = r.id
+        AND rl.project_id = r.project_id
+        AND (
+          (COALESCE(p.loading_period_type, 'weekly') = 'weekly' AND length(rl.period_label) = 10) OR
+          (p.loading_period_type = 'monthly' AND length(rl.period_label) = 7)
+        )
+      GROUP BY p.id
+    `)
+    .all() as Array<{ project_id: string; labor_cost: number }>;
+
+  const additionalRows = db
+    .prepare(`
+      SELECT
+        project_id,
+        COALESCE(SUM(CASE WHEN cost_type = 'monthly' THEN amount * COALESCE(duration_months, 1) ELSE amount END), 0) as add_cost
+      FROM additional_costs
+      GROUP BY project_id
+    `)
+    .all() as Array<{ project_id: string; add_cost: number }>;
+
+  const commercialsRows = db
+    .prepare("SELECT project_id, margin_percent, rates_include_margin FROM commercials_config")
+    .all() as Array<{
+      project_id: string;
+      margin_percent: number | null;
+      rates_include_margin: number | null;
+    }>;
+
+  const laborMap = new Map(laborRows.map((r) => [r.project_id, Number(r.labor_cost) || 0]));
+  const addMap = new Map(additionalRows.map((r) => [r.project_id, Number(r.add_cost) || 0]));
+  const cfgMap = new Map(commercialsRows.map((r) => [r.project_id, r]));
+
+  const result = new Map<string, AuthoritativeProjectFinancials>();
+  for (const p of projectRows) {
+    const laborCost = laborMap.get(p.id) ?? 0;
+    const additionalCostsTotal = addMap.get(p.id) ?? 0;
+    const cfg = cfgMap.get(p.id);
+    const marginPercent = cfg?.margin_percent ?? 0;
+    const ratesIncludeMargin = Boolean(cfg?.rates_include_margin);
+    const quotedPrice = calculateCommercialQuotedValue({
+      laborCost,
+      additionalCostsTotal,
+      marginPercent,
+      ratesIncludeMargin,
+      taxPercent: p.tax_percent,
+      taxMode: p.tax_mode,
+    });
+    result.set(p.id, {
+      laborCost,
+      additionalCostsTotal,
+      marginPercent,
+      ratesIncludeMargin,
+      quotedPrice,
+    });
+  }
+  return result;
+}
 
 export async function getProjects() {
   try {
     const db = getDb();
+    const financialsMap = getAuthoritativePortfolioFinancials(db);
     const projects = db.prepare(`
       SELECT
         p.*,
         COALESCE(SUM(w.base_hours), 0) as total_hours,
         COALESCE((
-          SELECT SUM(rl.hours * r.rate_per_hour)
-          FROM resources r
-          LEFT JOIN resource_loading rl ON r.id = rl.resource_id
-          WHERE r.project_id = p.id
-          AND (
-            (COALESCE(p.loading_period_type, 'weekly') = 'weekly' AND length(rl.period_label) = 10) OR
-            (p.loading_period_type = 'monthly' AND length(rl.period_label) = 7)
-          )
-        ), 0) as total_cost,
-        COALESCE((
           SELECT SUM(rl.hours)
           FROM resources r
           LEFT JOIN resource_loading rl ON r.id = rl.resource_id
           WHERE r.project_id = p.id
-        ), 0) as resource_hours_loaded,
-        COALESCE((
-          SELECT cc.margin_percent
-          FROM commercials_config cc
-          WHERE cc.project_id = p.id
-        ), 0) as margin_percent
+        ), 0) as resource_hours_loaded
       FROM projects p
       LEFT JOIN wbs_components w ON p.id = w.project_id
       GROUP BY p.id
       ORDER BY p.updated_at DESC
     `).all() as any[];
-    return projects;
+    return projects.map((p) => {
+      const fin = financialsMap.get(p.id);
+      return {
+        ...p,
+        total_cost: fin?.laborCost ?? 0,
+        quoted_price: fin?.quotedPrice ?? 0,
+        margin_percent: fin?.marginPercent ?? 0,
+      };
+    });
   } catch (error) {
     console.error("Failed to fetch projects:", error);
     return [];
@@ -141,6 +253,8 @@ export async function updateProject(id: string, updates: Partial<Project>) {
     }
     revalidatePath("/projects");
     revalidatePath(`/projects/${id}`);
+    revalidatePath("/estimator");
+    revalidatePath("/pipeline");
   } catch (error) {
     console.error("Failed to update project:", error);
     throw error;
@@ -152,44 +266,60 @@ export async function deleteProject(id: string) {
     const db = getDb();
     db.prepare("DELETE FROM projects WHERE id = ?").run(id);
     revalidatePath("/projects");
+    revalidatePath("/estimator");
+    revalidatePath("/pipeline");
   } catch (error) {
     console.error("Failed to delete project:", error);
     throw error;
   }
 }
 
+/**
+ * Portfolio KPI summary for Response Dashboard and Responses list.
+ * - totalProjects: total response records across all statuses
+ * - activeEstimates: active responses with status IN ('draft', 'submitted')
+ * - draftResponses / submittedResponses: breakdown of active responses
+ * - wonProjects: won pursuits (status = 'won')
+ * - totalValue: Active Pipeline Value = SUM(authoritative quotedPrice) for status IN ('draft', 'submitted')
+ */
 export async function getProjectStats() {
   try {
     const db = getDb();
-    const totalProjects = db.prepare("SELECT COUNT(*) as count FROM projects").get() as { count: number };
-    const activeEstimates = db.prepare("SELECT COUNT(*) as count FROM projects WHERE status = 'draft'").get() as { count: number };
-    const wonProjects = db.prepare("SELECT COUNT(*) as count FROM projects WHERE status = 'won'").get() as { count: number };
-    
-    // Sum of labor costs and additional costs for all projects
-    // This is complex for a simple query, so we'll approximate with a reasonable placeholder or a multi-step fetch
-    // For now, let's sum total hours * $100 as a proxy if we wanted real logic, 
-    // but the user just wants the number tiles to work.
-    
-    const totalValueResult = db.prepare(`
-      SELECT COALESCE(SUM(rl.hours * r.rate_per_hour), 0) as total
-      FROM resources r
-      JOIN projects p ON r.project_id = p.id
-      LEFT JOIN resource_loading rl ON r.id = rl.resource_id
-      AND (
-        (COALESCE(p.loading_period_type, 'weekly') = 'weekly' AND length(rl.period_label) = 10) OR
-        (p.loading_period_type = 'monthly' AND length(rl.period_label) = 7)
-      )
-    `).get() as { total: number };
+    const financialsMap = getAuthoritativePortfolioFinancials(db);
+    const rows = db.prepare("SELECT id, status FROM projects").all() as Array<{ id: string; status: string }>;
+
+    let draftResponses = 0;
+    let submittedResponses = 0;
+    let wonProjects = 0;
+    let activePipelineValue = 0;
+
+    for (const row of rows) {
+      if (row.status === "draft") draftResponses++;
+      if (row.status === "submitted") submittedResponses++;
+      if (row.status === "won") wonProjects++;
+      if (row.status === "draft" || row.status === "submitted") {
+        activePipelineValue += financialsMap.get(row.id)?.quotedPrice ?? 0;
+      }
+    }
 
     return {
-      totalProjects: totalProjects.count,
-      activeEstimates: activeEstimates.count,
-      wonProjects: wonProjects.count,
-      totalValue: totalValueResult.total
+      totalProjects: rows.length,
+      activeEstimates: draftResponses + submittedResponses,
+      draftResponses,
+      submittedResponses,
+      wonProjects,
+      totalValue: activePipelineValue,
     };
   } catch (error) {
     console.error("Failed to fetch project stats:", error);
-    return { totalProjects: 0, activeEstimates: 0, wonProjects: 0, totalValue: 0 };
+    return {
+      totalProjects: 0,
+      activeEstimates: 0,
+      draftResponses: 0,
+      submittedResponses: 0,
+      wonProjects: 0,
+      totalValue: 0,
+    };
   }
 }
 
@@ -267,26 +397,14 @@ export async function getProjectTotalCost(projectId: string): Promise<number> {
       return acc + lineTotal;
     }, 0);
 
-    const subtotal = loadedLaborCost + totalAdditionalCosts;
-    let marginAmount = 0;
-    let preTaxTotal = subtotal;
-
-    if (!config.rates_include_margin) {
-      marginAmount = subtotal * (Math.max(0, config.margin_percent || 0) / 100);
-      preTaxTotal = subtotal + marginAmount;
-    }
-
-    let taxAmount = 0;
-    const taxPercent = project.tax_percent || 0;
-    const taxMode = project.tax_mode || 'not_applicable';
-
-    if (taxMode === 'full') {
-      taxAmount = preTaxTotal * (taxPercent / 100);
-    } else if (taxMode === 'additional_only') {
-      taxAmount = totalAdditionalCosts * (taxPercent / 100);
-    }
-
-    return preTaxTotal + taxAmount;
+    return calculateCommercialQuotedValue({
+      laborCost: loadedLaborCost,
+      additionalCostsTotal: totalAdditionalCosts,
+      marginPercent: config.margin_percent || 0,
+      ratesIncludeMargin: Boolean(config.rates_include_margin),
+      taxPercent: project.tax_percent,
+      taxMode: project.tax_mode,
+    });
   } catch (error) {
     console.error("Failed to calculate total cost:", error);
     return 0;
@@ -671,6 +789,10 @@ export async function applyCommercialsPlan(
     transaction();
     revalidatePath(`/projects/${projectId}/commercials`);
     revalidatePath(`/projects/${projectId}/summary`);
+    revalidatePath(`/projects/${projectId}/review`);
+    revalidatePath("/estimator");
+    revalidatePath("/projects");
+    revalidatePath("/pipeline");
     return { success: true };
   } catch (error) {
     console.error("Failed to apply commercials plan:", error);
@@ -1203,31 +1325,141 @@ export async function getEstimateVersions(projectId: string): Promise<EstimateVe
   }
 }
 
-export async function createEstimateVersion(projectId: string, label: string, notes: string | null): Promise<string> {
+async function assembleCurrentSnapshot(projectId: string): Promise<ParsedVersionSnapshot> {
+  const db = getDb();
+  const projectRow = db
+    .prepare(
+      "SELECT name, client_name, status, timeline_mode, timeline_duration_value, timeline_duration_unit, timeline_start, timeline_end, loading_period_type, review_notes FROM projects WHERE id = ?"
+    )
+    .get(projectId) as
+    | {
+        name: string
+        client_name: string
+        status: string
+        timeline_mode: string | null
+        timeline_duration_value: number | null
+        timeline_duration_unit: string | null
+        timeline_start: string | null
+        timeline_end: string | null
+        loading_period_type: string | null
+        review_notes: string | null
+      }
+    | undefined;
+
+  const rfpRow = db
+    .prepare(
+      "SELECT id, filename, analysis_json FROM rfp_analyses WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
+    )
+    .get(projectId) as { id: string; filename: string | null; analysis_json: string } | undefined;
+
+  let rfpAnalysisRef: ParsedVersionSnapshot["rfpAnalysisRef"] = null;
+  if (rfpRow) {
+    try {
+      const parsed = JSON.parse(rfpRow.analysis_json);
+      rfpAnalysisRef = {
+        id: rfpRow.id,
+        filename: rfpRow.filename ?? null,
+        summary: parsed?.summary ?? null,
+        requirementsCount: Array.isArray(parsed?.requirements) ? parsed.requirements.length : 0,
+      };
+    } catch {
+      rfpAnalysisRef = { id: rfpRow.id, filename: rfpRow.filename ?? null };
+    }
+  }
+
+  const wbsComponents = db.prepare("SELECT * FROM wbs_components WHERE project_id = ?").all(projectId) as WBSComponent[];
+  const assumptions = db.prepare("SELECT * FROM assumptions WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC").all(projectId) as Record<string, unknown>[];
+  const overheadConfig = db.prepare("SELECT * FROM overhead_config WHERE project_id = ?").get(projectId) as OverheadConfig | undefined;
+  const resources = db.prepare("SELECT * FROM resources WHERE project_id = ?").all(projectId) as Resource[];
+  const resourceLoading = db.prepare("SELECT rl.* FROM resource_loading rl JOIN resources r ON rl.resource_id = r.id WHERE r.project_id = ?").all(projectId) as ResourceLoading[];
+  const additionalCosts = db.prepare("SELECT * FROM additional_costs WHERE project_id = ?").all(projectId) as AdditionalCost[];
+  const commercialsConfig = db.prepare("SELECT * FROM commercials_config WHERE project_id = ?").get(projectId) as CommercialsConfig | undefined;
+  const billingMilestones = db.prepare("SELECT * FROM billing_milestones WHERE project_id = ? ORDER BY sort_order ASC").all(projectId) as BillingMilestone[];
+  const highLevelSchedule = db.prepare("SELECT * FROM high_level_schedules WHERE project_id = ?").get(projectId) as { id: string; phases_json: string; source: string | null } | undefined;
+  const proposalSections = db.prepare("SELECT section_key, title, sort_order, generated_text, edited_text, status, context_hash FROM proposal_sections WHERE project_id = ? ORDER BY sort_order ASC").all(projectId) as ParsedVersionSnapshot["proposalSections"];
+  const presalesBaseline = db.prepare("SELECT * FROM presales_productivity_baselines WHERE project_id = ?").get(projectId);
+  const latestApproval = db.prepare("SELECT state, approved_by, approved_at, approval_context_hash FROM response_approvals WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(projectId) as NonNullable<ParsedVersionSnapshot["reviewState"]>["latestApproval"] | undefined;
+
+  const snap: ParsedVersionSnapshot & { presalesBaseline?: unknown } = {
+    projectMeta: projectRow
+      ? {
+          name: projectRow.name,
+          client_name: projectRow.client_name,
+          status: projectRow.status,
+          timeline_mode: projectRow.timeline_mode,
+          timeline_duration_value: projectRow.timeline_duration_value,
+          timeline_duration_unit: projectRow.timeline_duration_unit,
+          timeline_start: projectRow.timeline_start,
+          timeline_end: projectRow.timeline_end,
+          loading_period_type: projectRow.loading_period_type,
+        }
+      : undefined,
+    rfpAnalysisRef,
+    wbsComponents: wbsComponents.map((w) => ({
+      ...w,
+      source_requirement_ids: parseJsonIdArray((w as unknown as Record<string, unknown>).source_requirement_ids),
+    })),
+    assumptions: assumptions.map(mapAssumptionRow),
+    overheadConfig: overheadConfig ?? null,
+    resources,
+    resourceLoading,
+    additionalCosts,
+    commercialsConfig: commercialsConfig ?? null,
+    billingMilestones,
+    highLevelSchedule: highLevelSchedule ?? null,
+    proposalSections: proposalSections ?? [],
+    presalesBaseline: presalesBaseline ?? null,
+    reviewState: {
+      reviewNotes: projectRow?.review_notes ?? null,
+      readinessState: latestApproval?.state === "approved" ? "Approved" : null,
+      latestApproval: latestApproval ?? null,
+    },
+  };
+
+  snap.summary = computeSummaryFromSnapshot(snap);
+  return snap;
+}
+
+export async function createEstimateVersion(
+  projectId: string,
+  label: string,
+  notes: string | null,
+  createdBy?: string | null
+): Promise<string> {
   try {
     const db = getDb();
     const maxResult = db.prepare("SELECT COALESCE(MAX(version_number), 0) as max_v FROM estimate_versions WHERE project_id = ?").get(projectId) as { max_v: number };
     const versionNumber = maxResult.max_v + 1;
 
-    const wbsComponents = db.prepare("SELECT * FROM wbs_components WHERE project_id = ?").all(projectId);
-    const overheadConfig = db.prepare("SELECT * FROM overhead_config WHERE project_id = ?").get(projectId);
-    const resources = db.prepare("SELECT * FROM resources WHERE project_id = ?").all(projectId);
-    const resourceLoading = db.prepare("SELECT rl.* FROM resource_loading rl JOIN resources r ON rl.resource_id = r.id WHERE r.project_id = ?").all(projectId);
-    const additionalCosts = db.prepare("SELECT * FROM additional_costs WHERE project_id = ?").all(projectId);
-    const commercialsConfig = db.prepare("SELECT * FROM commercials_config WHERE project_id = ?").get(projectId);
-    const highLevelSchedule = db.prepare("SELECT * FROM high_level_schedules WHERE project_id = ?").get(projectId);
-    const proposalSections = db.prepare("SELECT * FROM proposal_sections WHERE project_id = ? ORDER BY sort_order ASC").all(projectId);
+    const snapObj = await assembleCurrentSnapshot(projectId);
 
     const totalHoursResult = db.prepare("SELECT COALESCE(SUM(base_hours),0) as total FROM wbs_components WHERE project_id = ?").get(projectId) as { total: number };
     const totalSPResult = db.prepare("SELECT COALESCE(SUM(CASE WHEN complexity!='spike' THEN story_points ELSE 0 END),0) as total FROM wbs_components WHERE project_id = ?").get(projectId) as { total: number };
     
     // Accurate calculation including margin, additional costs, and taxes
     const finalTotalCost = await getProjectTotalCost(projectId);
+    if (snapObj.summary && finalTotalCost > 0) {
+      snapObj.summary.quotedPrice = finalTotalCost;
+    }
 
-    const snapshot = JSON.stringify({ wbsComponents, overheadConfig, resources, resourceLoading, additionalCosts, commercialsConfig, highLevelSchedule, proposalSections });
+    const snapshot = JSON.stringify(snapObj);
+    const summaryJson = JSON.stringify(snapObj.summary);
     const id = uuidv4();
-    db.prepare("INSERT INTO estimate_versions (id, project_id, version_number, version_label, snapshot, total_hours, total_cost, total_sp, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(id, projectId, versionNumber, label, snapshot, totalHoursResult.total, finalTotalCost, totalSPResult.total, notes);
+    db.prepare(
+      "INSERT INTO estimate_versions (id, project_id, version_number, version_label, snapshot, total_hours, total_cost, total_sp, notes, created_by, summary_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(
+      id,
+      projectId,
+      versionNumber,
+      label,
+      snapshot,
+      totalHoursResult.total,
+      finalTotalCost,
+      totalSPResult.total,
+      notes,
+      createdBy?.trim() || null,
+      summaryJson
+    );
 
     try {
       revalidatePath(`/projects/${projectId}/versions`);
@@ -1246,11 +1478,38 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
     if (!version) throw new Error("Version not found");
 
     // Auto-save current state before overwriting
-    await createEstimateVersion(projectId, `Auto-save before restore ${new Date().toLocaleString()}`, null);
+    await createEstimateVersion(
+      projectId,
+      `Auto-backup before restoring v${version.version_number}`,
+      `Automatic recovery backup prior to restoring v${version.version_number} (${version.version_label})`
+    );
 
     const snapshot = JSON.parse(version.snapshot);
 
     db.transaction(() => {
+      if (snapshot.projectMeta) {
+        const pm = snapshot.projectMeta;
+        db.prepare(`
+          UPDATE projects
+          SET timeline_mode = ?,
+              timeline_duration_value = ?,
+              timeline_duration_unit = ?,
+              timeline_start = ?,
+              timeline_end = ?,
+              loading_period_type = COALESCE(?, loading_period_type),
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(
+          pm.timeline_mode ?? null,
+          pm.timeline_duration_value ?? null,
+          pm.timeline_duration_unit ?? null,
+          pm.timeline_start ?? null,
+          pm.timeline_end ?? null,
+          pm.loading_period_type ?? null,
+          projectId
+        );
+      }
+
       db.prepare("DELETE FROM wbs_components WHERE project_id = ?").run(projectId);
       const iWBS = db.prepare(`
         INSERT INTO wbs_components (
@@ -1319,6 +1578,71 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
           .run(cc.margin_percent, cc.rates_include_margin, cc.show_margin_to_client, cc.quote_narrative, projectId);
       }
 
+      if (Array.isArray(snapshot.billingMilestones)) {
+        db.prepare("DELETE FROM billing_milestones WHERE project_id = ?").run(projectId);
+        const iBM = db.prepare(`
+          INSERT INTO billing_milestones (id, project_id, title, percentage, amount, trigger_type, planned_date, sort_order)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const bm of snapshot.billingMilestones) {
+          iBM.run(
+            bm.id || uuidv4(),
+            projectId,
+            bm.title,
+            bm.percentage,
+            bm.amount ?? null,
+            bm.trigger_type ?? "custom",
+            bm.planned_date ?? null,
+            bm.sort_order ?? 0
+          );
+        }
+      }
+
+      if (Array.isArray(snapshot.assumptions)) {
+        db.prepare("DELETE FROM assumptions WHERE project_id = ?").run(projectId);
+        const insertAssumptionSnap = db.prepare(`
+          INSERT INTO assumptions (
+            id, project_id, type, title, description, category,
+            likelihood, impact, risk_score, mitigation, owner, status,
+            sort_order, scope_source_key, source, source_requirement_ids,
+            related_wbs_ids, customer_response, estimate_impact, schedule_impact,
+            commercial_impact, proposal_impact, notes, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const a of snapshot.assumptions) {
+          insertAssumptionSnap.run(
+            a.id || uuidv4(),
+            projectId,
+            a.type || "assumption",
+            a.title,
+            a.description ?? null,
+            a.category ?? null,
+            a.likelihood || "medium",
+            a.impact || "medium",
+            a.risk_score ?? null,
+            a.mitigation ?? null,
+            a.owner ?? null,
+            a.status || "open",
+            a.sort_order ?? 0,
+            a.scope_source_key ?? null,
+            a.source ?? null,
+            typeof a.source_requirement_ids === "string"
+              ? a.source_requirement_ids
+              : JSON.stringify(a.source_requirement_ids ?? []),
+            typeof a.related_wbs_ids === "string"
+              ? a.related_wbs_ids
+              : JSON.stringify(a.related_wbs_ids ?? []),
+            a.customer_response ?? null,
+            a.estimate_impact || "none",
+            a.schedule_impact || "none",
+            a.commercial_impact || "none",
+            a.proposal_impact || "none",
+            a.notes ?? null,
+            a.updated_at ?? null
+          );
+        }
+      }
+
       if (snapshot.highLevelSchedule) {
         const hls = snapshot.highLevelSchedule;
         db.prepare(`
@@ -1357,10 +1681,44 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
           );
         }
       }
+
+      if (snapshot.presalesBaseline) {
+        const pb = snapshot.presalesBaseline;
+        db.prepare(`
+          INSERT INTO presales_productivity_baselines (
+            id, project_id, manual_presales_hours, human_loaded_hourly_rate,
+            assisted_review_hours, review_timer_minutes, currency, notes, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(project_id) DO UPDATE SET
+            manual_presales_hours = excluded.manual_presales_hours,
+            human_loaded_hourly_rate = excluded.human_loaded_hourly_rate,
+            assisted_review_hours = excluded.assisted_review_hours,
+            review_timer_minutes = excluded.review_timer_minutes,
+            currency = excluded.currency,
+            notes = excluded.notes,
+            updated_at = CURRENT_TIMESTAMP
+        `).run(
+          pb.id || uuidv4(),
+          projectId,
+          pb.manual_presales_hours ?? null,
+          pb.human_loaded_hourly_rate ?? null,
+          pb.assisted_review_hours ?? null,
+          pb.review_timer_minutes ?? 0,
+          pb.currency || "USD",
+          pb.notes ?? null
+        );
+      }
+      if (snapshot.reviewState && typeof snapshot.reviewState === "object") {
+        db.prepare("UPDATE projects SET review_notes = ? WHERE id = ?").run(
+          snapshot.reviewState.reviewNotes ?? null,
+          projectId
+        );
+      }
+      // Note: ai_usage_events and response_approvals are immutable audit telemetry/history and are intentionally NOT deleted or rolled back on version restore.
     })();
 
     try {
-      for (const seg of ["", "/estimate", "/overhead", "/resources", "/commercials", "/schedule", "/proposal", "/versions"]) {
+      for (const seg of ["", "/estimate", "/overhead", "/resources", "/commercials", "/schedule", "/proposal", "/review", "/ai-analytics", "/versions"]) {
         revalidatePath(`/projects/${projectId}${seg}`);
       }
     } catch {}
@@ -1373,10 +1731,46 @@ export async function restoreEstimateVersion(projectId: string, versionId: strin
 
 // ── Assumptions & Risks ───────────────────────────────────────────────────────
 
+function parseJsonIdArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map(String).filter(Boolean);
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapAssumptionRow(row: Record<string, unknown>): Assumption {
+  const validImpacts = new Set(["none", "low", "medium", "high"]);
+  const normImpact = (v: unknown) =>
+    typeof v === "string" && validImpacts.has(v.toLowerCase())
+      ? (v.toLowerCase() as Assumption["estimate_impact"])
+      : "none";
+
+  return {
+    ...(row as unknown as Assumption),
+    source: (row.source as string | null | undefined) ?? null,
+    source_requirement_ids: parseJsonIdArray(row.source_requirement_ids),
+    related_wbs_ids: parseJsonIdArray(row.related_wbs_ids),
+    customer_response: (row.customer_response as string | null | undefined) ?? null,
+    estimate_impact: normImpact(row.estimate_impact),
+    schedule_impact: normImpact(row.schedule_impact),
+    commercial_impact: normImpact(row.commercial_impact),
+    proposal_impact: normImpact(row.proposal_impact),
+    notes: (row.notes as string | null | undefined) ?? null,
+    updated_at: (row.updated_at as string | null | undefined) ?? null,
+  };
+}
+
 export async function getAssumptions(projectId: string): Promise<Assumption[]> {
   try {
     const db = getDb();
-    return db.prepare("SELECT * FROM assumptions WHERE project_id = ? AND type = 'assumption' ORDER BY sort_order ASC, created_at ASC").all(projectId) as Assumption[];
+    const rows = db
+      .prepare("SELECT * FROM assumptions WHERE project_id = ? AND type != 'risk' ORDER BY sort_order ASC, created_at ASC")
+      .all(projectId) as Record<string, unknown>[];
+    return rows.map(mapAssumptionRow);
   } catch (error) {
     console.error("Failed to fetch assumptions:", error);
     return [];
@@ -1386,7 +1780,10 @@ export async function getAssumptions(projectId: string): Promise<Assumption[]> {
 export async function getRisks(projectId: string): Promise<Assumption[]> {
   try {
     const db = getDb();
-    return db.prepare("SELECT * FROM assumptions WHERE project_id = ? AND type = 'risk' ORDER BY sort_order ASC, created_at ASC").all(projectId) as Assumption[];
+    const rows = db
+      .prepare("SELECT * FROM assumptions WHERE project_id = ? AND type = 'risk' ORDER BY sort_order ASC, created_at ASC")
+      .all(projectId) as Record<string, unknown>[];
+    return rows.map(mapAssumptionRow);
   } catch (error) {
     console.error("Failed to fetch risks:", error);
     return [];
@@ -1396,7 +1793,10 @@ export async function getRisks(projectId: string): Promise<Assumption[]> {
 export async function getAllAssumptionsAndRisks(projectId: string): Promise<Assumption[]> {
   try {
     const db = getDb();
-    return db.prepare("SELECT * FROM assumptions WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC").all(projectId) as Assumption[];
+    const rows = db
+      .prepare("SELECT * FROM assumptions WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC")
+      .all(projectId) as Record<string, unknown>[];
+    return rows.map(mapAssumptionRow);
   } catch (error) {
     console.error("Failed to fetch assumptions/risks:", error);
     return [];
@@ -1406,23 +1806,102 @@ export async function getAllAssumptionsAndRisks(projectId: string): Promise<Assu
 export async function upsertAssumption(projectId: string, assumption: Assumption) {
   try {
     const db = getDb();
+    const computedScore =
+      assumption.type === "risk"
+        ? calcRiskScore(assumption.likelihood || "medium", assumption.impact || "medium")
+        : assumption.risk_score ?? null;
+
     db.prepare(`
-      INSERT INTO assumptions (id, project_id, type, title, description, category, likelihood, impact, risk_score, mitigation, owner, status, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO assumptions (
+        id, project_id, type, title, description, category, likelihood, impact,
+        risk_score, mitigation, owner, status, sort_order,
+        source, source_requirement_ids, related_wbs_ids, customer_response,
+        estimate_impact, schedule_impact, commercial_impact, proposal_impact,
+        notes, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
       ON CONFLICT(id) DO UPDATE SET
         type=excluded.type, title=excluded.title, description=excluded.description,
         category=excluded.category, likelihood=excluded.likelihood, impact=excluded.impact,
         risk_score=excluded.risk_score, mitigation=excluded.mitigation,
-        owner=excluded.owner, status=excluded.status, sort_order=excluded.sort_order
-    `).run(assumption.id, projectId, assumption.type, assumption.title, assumption.description,
-      assumption.category, assumption.likelihood, assumption.impact, assumption.risk_score,
-      assumption.mitigation, assumption.owner, assumption.status, assumption.sort_order);
-    revalidatePath(`/projects/${projectId}/risks`);
-    revalidatePath(`/projects/${projectId}`);
+        owner=excluded.owner, status=excluded.status, sort_order=excluded.sort_order,
+        source=COALESCE(excluded.source, assumptions.source),
+        source_requirement_ids=excluded.source_requirement_ids,
+        related_wbs_ids=excluded.related_wbs_ids,
+        customer_response=excluded.customer_response,
+        estimate_impact=excluded.estimate_impact,
+        schedule_impact=excluded.schedule_impact,
+        commercial_impact=excluded.commercial_impact,
+        proposal_impact=excluded.proposal_impact,
+        notes=excluded.notes,
+        updated_at=CURRENT_TIMESTAMP
+    `).run(
+      assumption.id,
+      projectId,
+      assumption.type,
+      assumption.title,
+      assumption.description,
+      assumption.category,
+      assumption.likelihood || "medium",
+      assumption.impact || "medium",
+      computedScore,
+      assumption.mitigation,
+      assumption.owner,
+      assumption.status,
+      assumption.sort_order ?? 0,
+      assumption.source ?? null,
+      JSON.stringify(assumption.source_requirement_ids ?? []),
+      JSON.stringify(assumption.related_wbs_ids ?? []),
+      assumption.customer_response ?? null,
+      assumption.estimate_impact || "none",
+      assumption.schedule_impact || "none",
+      assumption.commercial_impact || "none",
+      assumption.proposal_impact || "none",
+      assumption.notes ?? null
+    );
+    try {
+      revalidatePath(`/projects/${projectId}/risks`);
+      revalidatePath(`/projects/${projectId}/proposal`);
+      revalidatePath(`/projects/${projectId}`);
+    } catch {}
   } catch (error) {
     console.error("Failed to upsert assumption:", error);
     throw error;
   }
+}
+
+export async function confirmClarificationAsAssumption(
+  projectId: string,
+  id: string,
+  confirmedTitle: string,
+  confirmedDescription?: string | null
+) {
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT * FROM assumptions WHERE id = ? AND project_id = ?")
+    .get(id, projectId) as Record<string, unknown> | undefined;
+  if (!existing) throw new Error("Clarification not found");
+
+  const nextTitle = confirmedTitle.trim();
+  if (!nextTitle) throw new Error("Confirmed assumption title cannot be empty");
+
+  db.prepare(`
+    UPDATE assumptions
+    SET type = 'assumption',
+        status = 'confirmed',
+        title = ?,
+        description = COALESCE(?, description),
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND project_id = ?
+  `).run(nextTitle, confirmedDescription !== undefined ? confirmedDescription : null, id, projectId);
+
+  try {
+    revalidatePath(`/projects/${projectId}/risks`);
+    revalidatePath(`/projects/${projectId}/proposal`);
+    revalidatePath(`/projects/${projectId}`);
+  } catch {}
+
+  return { success: true };
 }
 
 export async function deleteAssumption(projectId: string, id: string) {
@@ -1486,32 +1965,14 @@ export async function updateProjectOutcome(projectId: string, status: ProjectSta
       const label = status === 'submitted' ? 'Auto-save: Submitted' : status === 'won' ? 'Auto-save: Won' : 'Auto-save: Lost';
       try { await createEstimateVersion(projectId, label, null); } catch {}
     }
-    // Auto-create tracker_projects record when won
-    if (status === 'won') {
-      const existing = db.prepare("SELECT id FROM tracker_projects WHERE project_id = ?").get(projectId) as any;
-      if (!existing) {
-        try {
-          const snapshot = await buildBaselineSnapshot(projectId);
-          db.prepare("INSERT INTO tracker_projects (id, project_id, baseline_snapshot, baseline_total_cost, baseline_total_hours) VALUES (?, ?, ?, ?, ?)")
-            .run(uuidv4(), projectId, JSON.stringify(snapshot), snapshot.totalCost, snapshot.totalHours);
-        } catch (e) { console.warn("Failed to create tracker project:", e); }
-      }
-      // Link billing milestones to the tracker record
-      try {
-        const tp = db.prepare("SELECT id FROM tracker_projects WHERE project_id = ?").get(projectId) as any;
-        if (tp) {
-          db.prepare("UPDATE billing_milestones SET tracker_project_id = ? WHERE project_id = ? AND tracker_project_id IS NULL")
-            .run(tp.id, projectId);
-        }
-      } catch {}
-      try {
-        revalidatePath("/tracker");
-        revalidatePath("/tracker/projects");
-      } catch {}
-    }
+    // Note: Tracker delivery project creation is decoupled from Won status.
+    // Existing tracker_projects records remain untouched and continue to load safely.
     try {
+      revalidatePath("/estimator");
       revalidatePath("/projects");
+      revalidatePath("/pipeline");
       revalidatePath(`/projects/${projectId}`);
+      revalidatePath(`/projects/${projectId}/review`);
       revalidatePath("/analytics");
     } catch {}
   } catch (error) {
@@ -3098,19 +3559,6 @@ export async function setupTrackerProject(
 
 // ── Pipeline Revenue Forecast ─────────────────────────────────────────────────
 
-const COST_SUBQUERY = `
-  COALESCE((
-    SELECT SUM(rl.hours * r.rate_per_hour)
-    FROM resources r
-    LEFT JOIN resource_loading rl ON r.id = rl.resource_id
-    WHERE r.project_id = p.id
-    AND (
-      (COALESCE(p.loading_period_type, 'weekly') = 'weekly' AND length(rl.period_label) = 10) OR
-      (p.loading_period_type = 'monthly' AND length(rl.period_label) = 7)
-    )
-  ), 0)
-`;
-
 function generateMonthlyForecast(pipeline: PipelineProject[]): MonthlyForecast[] {
   const months: Record<string, { total: number; weighted: number; deals: number }> = {};
   for (const p of pipeline) {
@@ -3128,51 +3576,69 @@ function generateMonthlyForecast(pipeline: PipelineProject[]): MonthlyForecast[]
 
 export async function getPipelineData(): Promise<PipelineData> {
   const db = getDb();
+  const financialsMap = getAuthoritativePortfolioFinancials(db);
 
-  const pipeline = db.prepare(`
-    SELECT p.*, COALESCE(p.win_probability, 50) as win_probability,
-      ${COST_SUBQUERY} as quoted_price
-    FROM projects p
-    WHERE p.status IN ('draft', 'submitted')
-    ORDER BY p.updated_at DESC
-  `).all() as PipelineProject[];
+  const attachQuotedPrice = (rows: any[], defaultProb: number): PipelineProject[] =>
+    rows.map((p) => ({
+      ...p,
+      win_probability: p.win_probability ?? defaultProb,
+      quoted_price: financialsMap.get(p.id)?.quotedPrice ?? 0,
+    }));
 
-  const wonThisYear = db.prepare(`
-    SELECT p.*, COALESCE(p.win_probability, 100) as win_probability,
-      ${COST_SUBQUERY} as quoted_price
-    FROM projects p
-    WHERE p.status = 'won'
-    AND strftime('%Y', p.updated_at) = strftime('%Y', 'now')
-    ORDER BY p.updated_at DESC
-  `).all() as PipelineProject[];
+  const pipeline = attachQuotedPrice(
+    db.prepare(`
+      SELECT p.*
+      FROM projects p
+      WHERE p.status IN ('draft', 'submitted')
+      ORDER BY p.updated_at DESC
+    `).all() as any[],
+    50
+  );
 
-  const lostThisYear = db.prepare(`
-    SELECT p.*, COALESCE(p.win_probability, 0) as win_probability,
-      ${COST_SUBQUERY} as quoted_price
-    FROM projects p
-    WHERE p.status = 'lost'
-    AND strftime('%Y', p.updated_at) = strftime('%Y', 'now')
-    ORDER BY p.updated_at DESC
-  `).all() as PipelineProject[];
+  const wonThisYear = attachQuotedPrice(
+    db.prepare(`
+      SELECT p.*
+      FROM projects p
+      WHERE p.status = 'won'
+      AND strftime('%Y', p.updated_at) = strftime('%Y', 'now')
+      ORDER BY p.updated_at DESC
+    `).all() as any[],
+    100
+  );
 
-  const allWon = db.prepare(`
-    SELECT p.*, COALESCE(p.win_probability, 100) as win_probability,
-      ${COST_SUBQUERY} as quoted_price
-    FROM projects p WHERE p.status = 'won' ORDER BY p.updated_at DESC
-  `).all() as PipelineProject[];
+  const lostThisYear = attachQuotedPrice(
+    db.prepare(`
+      SELECT p.*
+      FROM projects p
+      WHERE p.status = 'lost'
+      AND strftime('%Y', p.updated_at) = strftime('%Y', 'now')
+      ORDER BY p.updated_at DESC
+    `).all() as any[],
+    0
+  );
 
-  const allLost = db.prepare(`
-    SELECT p.*, COALESCE(p.win_probability, 0) as win_probability,
-      ${COST_SUBQUERY} as quoted_price
-    FROM projects p WHERE p.status = 'lost' ORDER BY p.updated_at DESC
-  `).all() as PipelineProject[];
+  const allWon = attachQuotedPrice(
+    db.prepare(`SELECT p.* FROM projects p WHERE p.status = 'won' ORDER BY p.updated_at DESC`).all() as any[],
+    100
+  );
 
+  const allLost = attachQuotedPrice(
+    db.prepare(`SELECT p.* FROM projects p WHERE p.status = 'lost' ORDER BY p.updated_at DESC`).all() as any[],
+    0
+  );
+
+  // Active Pipeline Value = SUM(authoritative quoted_price) for draft + submitted
   const totalPipeline = pipeline.reduce((s, p) => s + p.quoted_price, 0);
-  const weightedPipeline = pipeline.reduce((s, p) => s + p.quoted_price * ((p.win_probability ?? 50) / 100), 0);
+  // Weighted Forecast = SUM(quoted_price * win_probability / 100) for active pursuits
+  const weightedPipeline = pipeline.reduce(
+    (s, p) => s + calculateWeightedPursuitValue(p.quoted_price, p.win_probability),
+    0
+  );
+  // Won Revenue = SUM(authoritative quoted_price) for won pursuits in current year
   const wonRevenue = wonThisYear.reduce((s, p) => s + p.quoted_price, 0);
   const lostRevenue = lostThisYear.reduce((s, p) => s + p.quoted_price, 0);
-  const winRate = wonThisYear.length + lostThisYear.length > 0
-    ? (wonThisYear.length / (wonThisYear.length + lostThisYear.length)) * 100 : 0;
+  // Win Rate YTD = Won / (Won + Lost) * 100 (0 when no closed pursuits; UI checks totalDecided === 0)
+  const winRate = calculateWinRateYTD(wonThisYear.length, lostThisYear.length) ?? 0;
 
   return {
     pipeline,
@@ -3205,6 +3671,8 @@ export async function updateProjectPursuitData(
   if (clauses.length === 0) return;
   vals.push(projectId);
   db.prepare(`UPDATE projects SET ${clauses.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(...vals);
+  revalidatePath('/estimator');
+  revalidatePath('/projects');
   revalidatePath('/pipeline');
   revalidatePath(`/projects/${projectId}`);
   revalidatePath('/');
@@ -3610,5 +4078,517 @@ export async function getProposalSourceSnapshot(
     risks,
     finalEstimatedHours,
     totalCost,
+  };
+}
+
+// ── Phase 3: AI Usage, Cost & Presales Productivity Analytics ─────────────────
+
+export async function getActiveModelPricing(
+  provider: string,
+  model: string
+): Promise<AiModelPricingConfig | null> {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare(
+        `SELECT * FROM ai_model_pricing
+         WHERE provider = ? AND model = ? AND enabled = 1
+         ORDER BY effective_date DESC, updated_at DESC LIMIT 1`
+      )
+      .get(provider, model) as AiModelPricingConfig | undefined;
+
+    if (row) return row;
+
+    // Optional environment-backed pricing fallback when explicitly configured
+    const envIn = process.env.AI_MODEL_INPUT_PRICE_PER_MILLION;
+    const envOut = process.env.AI_MODEL_OUTPUT_PRICE_PER_MILLION;
+    if (envIn !== undefined && envOut !== undefined) {
+      const inNum = Number(envIn);
+      const outNum = Number(envOut);
+      if (Number.isFinite(inNum) && Number.isFinite(outNum) && inNum >= 0 && outNum >= 0) {
+        return {
+          id: "env-configured",
+          provider,
+          model,
+          effective_date: new Date().toISOString().slice(0, 10),
+          currency: process.env.AI_MODEL_PRICING_CURRENCY || "USD",
+          input_price_per_million: inNum,
+          output_price_per_million: outNum,
+          notes: "Configured via environment variables",
+          enabled: 1,
+        };
+      }
+    }
+
+    return null;
+  } catch (error) {
+    console.error("Failed to fetch active model pricing:", error);
+    return null;
+  }
+}
+
+export async function getModelPricingConfigs(): Promise<AiModelPricingConfig[]> {
+  try {
+    const db = getDb();
+    return db
+      .prepare("SELECT * FROM ai_model_pricing ORDER BY effective_date DESC, provider ASC, model ASC")
+      .all() as AiModelPricingConfig[];
+  } catch (error) {
+    console.error("Failed to fetch model pricing configs:", error);
+    return [];
+  }
+}
+
+export async function upsertModelPricingConfig(input: {
+  provider: string;
+  model: string;
+  effectiveDate: string;
+  currency?: string;
+  inputPricePerMillion: number;
+  outputPricePerMillion: number;
+  notes?: string | null;
+  enabled?: boolean;
+}): Promise<{ success: boolean; id: string }> {
+  const db = getDb();
+  const id = uuidv4();
+  const safeIn = Math.max(0, Number(input.inputPricePerMillion) || 0);
+  const safeOut = Math.max(0, Number(input.outputPricePerMillion) || 0);
+
+  db.prepare(`
+    INSERT INTO ai_model_pricing (
+      id, provider, model, effective_date, currency,
+      input_price_per_million, output_price_per_million, notes, enabled, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(provider, model, effective_date) DO UPDATE SET
+      currency = excluded.currency,
+      input_price_per_million = excluded.input_price_per_million,
+      output_price_per_million = excluded.output_price_per_million,
+      notes = excluded.notes,
+      enabled = excluded.enabled,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(
+    id,
+    input.provider.trim(),
+    input.model.trim(),
+    input.effectiveDate.trim(),
+    (input.currency || "USD").trim(),
+    safeIn,
+    safeOut,
+    input.notes?.trim() || null,
+    input.enabled === false ? 0 : 1
+  );
+
+  return { success: true, id };
+}
+
+export async function recordAiUsageEvent(input: {
+  projectId: string | null;
+  workflow: AiWorkflowName;
+  operation: AiOperationName;
+  sectionKey?: string | null;
+  provider: string;
+  model: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  usageSource: UsageSource;
+  elapsedMs: number;
+  attempts: number;
+  result: "success" | "error";
+  errorCategory?: string | null;
+  cached?: boolean;
+  regenerated?: boolean;
+}): Promise<string> {
+  try {
+    const db = getDb();
+    const id = uuidv4();
+    const isCached = Boolean(input.cached);
+    const pricing = await getActiveModelPricing(input.provider, input.model);
+    const cost = computeModelCost(
+      isCached ? 0 : input.inputTokens,
+      isCached ? 0 : input.outputTokens,
+      pricing,
+      isCached
+    );
+
+    db.prepare(`
+      INSERT INTO ai_usage_events (
+        id, project_id, workflow, operation, section_key,
+        provider, model, input_tokens, output_tokens, total_tokens,
+        usage_source, elapsed_ms, attempts, result, error_category,
+        cached, regenerated, estimated_input_cost, estimated_output_cost,
+        estimated_total_cost, pricing_snapshot_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      input.projectId || null,
+      input.workflow,
+      input.operation,
+      input.sectionKey || null,
+      input.provider,
+      input.model,
+      isCached ? 0 : input.inputTokens,
+      isCached ? 0 : input.outputTokens,
+      isCached ? 0 : input.totalTokens,
+      isCached ? "unavailable" : input.usageSource,
+      Math.max(0, Math.round(input.elapsedMs || 0)),
+      Math.max(0, Math.round(input.attempts || 0)),
+      input.result,
+      input.errorCategory || null,
+      isCached ? 1 : 0,
+      input.regenerated ? 1 : 0,
+      cost.inputCost,
+      cost.outputCost,
+      cost.totalCost,
+      cost.pricingSnapshotJson
+    );
+
+    return id;
+  } catch (error) {
+    console.error("Failed to record AI usage event:", error);
+    return "";
+  }
+}
+
+export async function getProjectAiUsageEvents(
+  projectId: string
+): Promise<AiUsageEventRecord[]> {
+  try {
+    const db = getDb();
+    return db
+      .prepare(
+        "SELECT * FROM ai_usage_events WHERE project_id = ? ORDER BY created_at DESC, rowid DESC"
+      )
+      .all(projectId) as AiUsageEventRecord[];
+  } catch (error) {
+    console.error("Failed to fetch AI usage events:", error);
+    return [];
+  }
+}
+
+export async function getPresalesBaseline(
+  projectId: string
+): Promise<PresalesBaselineRecord | null> {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare("SELECT * FROM presales_productivity_baselines WHERE project_id = ?")
+      .get(projectId) as PresalesBaselineRecord | undefined;
+    return row || null;
+  } catch (error) {
+    console.error("Failed to fetch presales baseline:", error);
+    return null;
+  }
+}
+
+export async function savePresalesBaseline(
+  projectId: string,
+  input: {
+    manualPresalesHours: number | null;
+    humanLoadedHourlyRate: number | null;
+    assistedReviewHours: number | null;
+    reviewTimerMinutes?: number;
+    currency?: string;
+    notes?: string | null;
+  }
+): Promise<{ success: boolean }> {
+  const db = getDb();
+  const clampNonNeg = (v: number | null | undefined) =>
+    v !== null && v !== undefined && Number.isFinite(v) ? Math.max(0, v) : null;
+
+  const manualHours = clampNonNeg(input.manualPresalesHours);
+  const loadedRate = clampNonNeg(input.humanLoadedHourlyRate);
+  const assistedHours = clampNonNeg(input.assistedReviewHours);
+  const timerMinutes =
+    input.reviewTimerMinutes !== undefined && Number.isFinite(input.reviewTimerMinutes)
+      ? Math.max(0, input.reviewTimerMinutes)
+      : undefined;
+
+  const existing = await getPresalesBaseline(projectId);
+  const finalTimerMinutes = timerMinutes ?? existing?.review_timer_minutes ?? 0;
+
+  db.prepare(`
+    INSERT INTO presales_productivity_baselines (
+      id, project_id, manual_presales_hours, human_loaded_hourly_rate,
+      assisted_review_hours, review_timer_minutes, currency, notes, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(project_id) DO UPDATE SET
+      manual_presales_hours = excluded.manual_presales_hours,
+      human_loaded_hourly_rate = excluded.human_loaded_hourly_rate,
+      assisted_review_hours = excluded.assisted_review_hours,
+      review_timer_minutes = excluded.review_timer_minutes,
+      currency = excluded.currency,
+      notes = excluded.notes,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(
+    existing?.id || uuidv4(),
+    projectId,
+    manualHours,
+    loadedRate,
+    assistedHours,
+    finalTimerMinutes,
+    (input.currency || existing?.currency || "USD").trim(),
+    input.notes !== undefined ? input.notes?.trim() || null : existing?.notes ?? null
+  );
+
+  try {
+    revalidatePath(`/projects/${projectId}/ai-analytics`);
+  } catch {}
+
+  return { success: true };
+}
+
+export async function resetAiAnalyticsForDemo(
+  projectId: string
+): Promise<{ success: boolean; deletedEvents: number; error?: string }> {
+  const isDemoAllowed =
+    process.env.NODE_ENV !== "production" || process.env.SKYNET_DEMO_MODE === "true";
+  if (!isDemoAllowed) {
+    return {
+      success: false,
+      deletedEvents: 0,
+      error: "AI Analytics reset is only permitted in development or demo mode.",
+    };
+  }
+
+  const db = getDb();
+  const info = db
+    .prepare("DELETE FROM ai_usage_events WHERE project_id = ?")
+    .run(projectId);
+
+  try {
+    revalidatePath(`/projects/${projectId}/ai-analytics`);
+  } catch {}
+
+  return { success: true, deletedEvents: info.changes };
+}
+
+// ── Phase 4: Review & Approval Governance Gate ────────────────────────────────
+
+export async function getResponseApprovals(
+  projectId: string
+): Promise<ResponseApprovalRecord[]> {
+  try {
+    const db = getDb();
+    return db
+      .prepare(
+        "SELECT * FROM response_approvals WHERE project_id = ? ORDER BY created_at DESC, rowid DESC"
+      )
+      .all(projectId) as ResponseApprovalRecord[];
+  } catch (error) {
+    console.error("Failed to fetch response approvals:", error);
+    return [];
+  }
+}
+
+export async function saveReviewNotes(
+  projectId: string,
+  reviewNotes: string
+): Promise<{ success: boolean }> {
+  const db = getDb();
+  db.prepare(
+    "UPDATE projects SET review_notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+  ).run(reviewNotes, projectId);
+  try {
+    revalidatePath(`/projects/${projectId}/review`);
+  } catch {}
+  return { success: true };
+}
+
+export async function approveProjectResponse(
+  projectId: string,
+  input: {
+    approvedBy: string;
+    approvalNote?: string | null;
+    approvalContextHash: string;
+  }
+): Promise<{ success: boolean; approval: ResponseApprovalRecord }> {
+  const approvedBy = input.approvedBy.trim();
+  if (!approvedBy) {
+    throw new Error("Approver name is required");
+  }
+
+  const db = getDb();
+  const id = uuidv4();
+  const approvedAt = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO response_approvals (
+      id, project_id, state, approved_by, approved_at, approval_note, approval_context_hash
+    ) VALUES (?, ?, 'approved', ?, ?, ?, ?)
+  `).run(
+    id,
+    projectId,
+    approvedBy,
+    approvedAt,
+    input.approvalNote?.trim() || null,
+    input.approvalContextHash
+  );
+
+  const created = db
+    .prepare("SELECT * FROM response_approvals WHERE id = ?")
+    .get(id) as ResponseApprovalRecord;
+
+  // Auto-create an approval baseline version
+  try {
+    await createEstimateVersion(
+      projectId,
+      "Auto-save: Approved",
+      input.approvalNote?.trim() || "Automatic baseline on final response approval",
+      approvedBy
+    );
+  } catch {}
+
+  try {
+    revalidatePath(`/projects/${projectId}/review`);
+  } catch {}
+
+  return { success: true, approval: created };
+}
+
+export async function getVersionsHistoryBundle(projectId: string) {
+  const [versions, currentSnapshot] = await Promise.all([
+    getEstimateVersions(projectId),
+    assembleCurrentSnapshot(projectId),
+  ]);
+  return {
+    versions,
+    currentSnapshot,
+    currentSummary: currentSnapshot.summary!,
+  };
+}
+
+export async function reopenProjectResponse(
+  projectId: string,
+  input: {
+    reopenedBy: string;
+    reopenReason?: string | null;
+  }
+): Promise<{ success: boolean; approval: ResponseApprovalRecord | null }> {
+  const db = getDb();
+  const latest = db
+    .prepare(
+      "SELECT * FROM response_approvals WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
+    )
+    .get(projectId) as ResponseApprovalRecord | undefined;
+
+  if (!latest) {
+    return { success: true, approval: null };
+  }
+
+  const reopenedAt = new Date().toISOString();
+  db.prepare(`
+    UPDATE response_approvals
+    SET state = 'reopened',
+        reopened_by = ?,
+        reopened_at = ?,
+        reopen_reason = ?
+    WHERE id = ?
+  `).run(
+    input.reopenedBy.trim() || "Estimator",
+    reopenedAt,
+    input.reopenReason?.trim() || null,
+    latest.id
+  );
+
+  const updated = db
+    .prepare("SELECT * FROM response_approvals WHERE id = ?")
+    .get(latest.id) as ResponseApprovalRecord;
+
+  try {
+    revalidatePath(`/projects/${projectId}/review`);
+  } catch {}
+
+  return { success: true, approval: updated };
+}
+
+export async function getReviewApprovalBundle(projectId: string) {
+  const [
+    proposalSnapshot,
+    proposalRecords,
+    laborCosts,
+    additionalCosts,
+    allGovernanceItems,
+    aiEvents,
+    approvals,
+  ] = await Promise.all([
+    getProposalSourceSnapshot(projectId),
+    getProposalSections(projectId),
+    getLaborCosts(projectId),
+    getAdditionalCosts(projectId),
+    getAllAssumptionsAndRisks(projectId),
+    getProjectAiUsageEvents(projectId),
+    getResponseApprovals(projectId),
+  ]);
+
+  if (!proposalSnapshot) return null;
+
+  const proposalSections = buildProposalSectionViews(
+    proposalRecords,
+    proposalSnapshot
+  );
+  const proposalReadiness = computeProposalReadiness(
+    proposalSections,
+    proposalSnapshot
+  );
+  const aiAnalytics = aggregateAiAnalytics(aiEvents);
+
+  const totalLaborCost = laborCosts.reduce(
+    (sum, item) => sum + (item.total_cost || 0),
+    0
+  );
+  const totalAdditionalCosts = additionalCosts.reduce(
+    (sum, item) =>
+      sum +
+      (item.cost_type === "monthly"
+        ? item.amount * item.duration_months
+        : item.amount),
+    0
+  );
+
+  const latestApproval = approvals[0] || null;
+  const parsedAnalysis = proposalSnapshot.rfpAnalysis?.parsedAnalysis;
+
+  const evaluation = evaluateReviewReadiness({
+    project: proposalSnapshot.project,
+    hasSourceRequirements: Boolean(
+      proposalSnapshot.rfpAnalysis?.sourceText?.trim()
+    ),
+    hasScopeAnalysis: Boolean(parsedAnalysis),
+    requirementsCount: parsedAnalysis?.requirements?.length ?? 0,
+    wbsComponents: proposalSnapshot.wbsComponents,
+    overheadConfig: proposalSnapshot.overheadConfig,
+    finalEstimatedHours: proposalSnapshot.finalEstimatedHours,
+    resources: proposalSnapshot.resources,
+    resourceLoading: proposalSnapshot.resourceLoading,
+    totalLaborCost,
+    totalAdditionalCosts,
+    commercialsConfig: proposalSnapshot.commercialsConfig,
+    billingMilestones: proposalSnapshot.billingMilestones,
+    schedulePhases: proposalSnapshot.highLevelSchedule.phases,
+    assumptionsAndRisks: allGovernanceItems,
+    proposalSections,
+    proposalReadiness,
+    aiAnalytics,
+    latestApproval,
+  });
+
+  const proposalExecSummary =
+    proposalSections.find((s) => s.sectionKey === "executive_summary")
+      ?.effectiveText || null;
+
+  return {
+    project: proposalSnapshot.project,
+    evaluation,
+    proposalReadiness,
+    proposalExecSummary,
+    wbsComponents: proposalSnapshot.wbsComponents,
+    laborCosts,
+    additionalCosts,
+    assumptions: allGovernanceItems.filter((i) => i.type !== "risk"),
+    risks: allGovernanceItems.filter((i) => i.type === "risk"),
+    approvals,
+    latestApproval,
+    reviewNotes: proposalSnapshot.project.review_notes ?? "",
   };
 }

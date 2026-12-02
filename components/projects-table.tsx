@@ -57,7 +57,16 @@ import { deleteProject, duplicateProject, getProjectSummaryData } from "@/lib/ac
 import { Project, ProjectStatus } from "@/lib/types"
 
 interface ProjectsTableProps {
-  initialProjects: Project[]
+  initialProjects: (Project & { quoted_price?: number })[]
+  readinessMap?: Record<string, string>
+}
+
+const readinessColors: Record<string, string> = {
+  "Approved": "bg-green-900/30 text-green-300 border-green-800/50",
+  "Ready for Approval": "bg-blue-900/30 text-blue-300 border-blue-800/50",
+  "Needs Review": "bg-amber-900/30 text-amber-300 border-amber-800/50",
+  "Approval Outdated": "bg-orange-900/30 text-orange-300 border-orange-800/50",
+  "Not Ready": "bg-[#1E2D45] text-[#94A3B8] border-[#2D3F5A]",
 }
 
 const statusColors: Record<ProjectStatus, string> = {
@@ -67,7 +76,7 @@ const statusColors: Record<ProjectStatus, string> = {
   lost: "bg-red-900/30 text-red-300 border-red-800/50",
 }
 
-export function ProjectsTable({ initialProjects }: ProjectsTableProps) {
+export function ProjectsTable({ initialProjects, readinessMap = {} }: ProjectsTableProps) {
   const [projects, setProjects] = useState(initialProjects)
   const [search, setSearch] = useState("")
   const [sortConfig, setSortConfig] = useState<{ key: keyof Project; direction: 'asc' | 'desc' } | null>(null)
@@ -136,7 +145,7 @@ export function ProjectsTable({ initialProjects }: ProjectsTableProps) {
         <div className="relative w-full">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search projects or clients..."
+            placeholder="Search responses or clients..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="pl-8"
@@ -149,13 +158,16 @@ export function ProjectsTable({ initialProjects }: ProjectsTableProps) {
           <TableHeader>
             <TableRow>
               <TableHead className="cursor-pointer" onClick={() => handleSort('name')}>
-                Estimate Title <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
+                Response <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
               </TableHead>
               <TableHead className="cursor-pointer" onClick={() => handleSort('client_name')}>
                 Client <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
               </TableHead>
               <TableHead className="cursor-pointer" onClick={() => handleSort('status')}>
-                Status <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
+                Pursuit Status <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
+              </TableHead>
+              <TableHead>
+                Response Readiness
               </TableHead>
               <TableHead className="text-right cursor-pointer" onClick={() => handleSort('total_hours')}>
                 Est. Hours <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
@@ -164,7 +176,7 @@ export function ProjectsTable({ initialProjects }: ProjectsTableProps) {
                 Resource Hours <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
               </TableHead>
               <TableHead className="text-right cursor-pointer" onClick={() => handleSort('total_cost')}>
-                Cost <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
+                Labor Cost <ArrowUpDown className="ml-2 h-4 w-4 inline-block" />
               </TableHead>
               <TableHead className="text-right">
                 Quoted Price
@@ -178,7 +190,8 @@ export function ProjectsTable({ initialProjects }: ProjectsTableProps) {
           <TableBody>
             {filteredProjects.length > 0 ? (
               filteredProjects.map((project) => {
-                const quotedPrice = project.total_cost ? Math.round(project.total_cost * (1 + (project.margin_percent ?? 0) / 100)) : 0;
+                const quotedPrice = Math.round(project.quoted_price ?? project.total_cost ?? 0);
+                const readiness = readinessMap[project.id] ?? "Not Ready";
                 return (
                 <TableRow key={project.id} className="cursor-pointer hover:bg-[#1E2D45]/50 transition-colors" onClick={() => router.push(`/projects/${project.id}/review`)}>
                   <TableCell className="font-medium">{project.name}</TableCell>
@@ -198,6 +211,11 @@ export function ProjectsTable({ initialProjects }: ProjectsTableProps) {
                   <TableCell>
                     <Badge variant="outline" className={statusColors[project.status]}>
                       {project.status.charAt(0).toUpperCase() + project.status.slice(1)}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline" className={readinessColors[readiness] ?? readinessColors["Not Ready"]}>
+                      {readiness}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right">{project.total_hours?.toFixed(1) || "0.0"}</TableCell>
@@ -254,8 +272,8 @@ export function ProjectsTable({ initialProjects }: ProjectsTableProps) {
               })
             ) : (
               <TableRow>
-                <TableCell colSpan={9} className="h-24 text-center">
-                  No projects found.
+                <TableCell colSpan={10} className="h-24 text-center">
+                  No responses found.
                 </TableCell>
               </TableRow>
             )}

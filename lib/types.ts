@@ -83,6 +83,7 @@ export interface Project {
   vertical?: ProjectVertical | null;
   service_line?: ServiceLine | null;
   scope_draft_text?: string | null;
+  review_notes?: string | null;
 }
 
 export interface PipelineProject extends Project {
@@ -235,13 +236,35 @@ export interface EstimateVersion {
   total_cost: number | null;
   total_sp: number | null;
   notes: string | null;
+  created_by?: string | null;
+  summary_json?: string | null;
   created_at: string;
 }
+
+export type ImpactClassification = 'none' | 'low' | 'medium' | 'high';
+
+export type AssumptionItemType =
+  | 'clarification'
+  | 'assumption'
+  | 'dependency'
+  | 'constraint'
+  | 'risk';
+
+export type AssumptionItemStatus =
+  | 'open'
+  | 'confirmed'
+  | 'rejected'
+  | 'superseded'
+  | 'mitigating'
+  | 'accepted'
+  | 'resolved'
+  | 'closed'
+  | 'transferred';
 
 export interface Assumption {
   id: string;
   project_id: string;
-  type: 'assumption' | 'risk';
+  type: AssumptionItemType;
   title: string;
   description: string | null;
   category: string | null;
@@ -250,9 +273,19 @@ export interface Assumption {
   risk_score: number | null;
   mitigation: string | null;
   owner: string | null;
-  status: 'open' | 'accepted' | 'resolved' | 'transferred';
+  status: AssumptionItemStatus;
   sort_order: number;
   scope_source_key?: string | null;
+  source?: string | null;
+  source_requirement_ids?: string[];
+  related_wbs_ids?: string[];
+  customer_response?: string | null;
+  estimate_impact?: ImpactClassification;
+  schedule_impact?: ImpactClassification;
+  commercial_impact?: ImpactClassification;
+  proposal_impact?: ImpactClassification;
+  notes?: string | null;
+  updated_at?: string | null;
   created_at: string;
 }
 

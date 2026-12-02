@@ -1,55 +1,48 @@
 "use client"
 
-import { useState, useMemo } from "react"
-import { useRouter } from "next/navigation"
+import React, { useMemo, useState } from "react"
 import { v4 as uuidv4 } from "uuid"
-import { Plus, Trash2, Edit, ShieldAlert, AlertTriangle, CheckCircle2, Clock } from "lucide-react"
+import {
+  Plus,
+  Trash2,
+  Pencil,
+  ShieldAlert,
+  AlertTriangle,
+  CheckCircle2,
+  MessageSquare,
+  ChevronDown,
+  ChevronUp,
+  Check,
+  X,
+  RotateCcw,
+} from "lucide-react"
 import { toast } from "sonner"
+import type {
+  Assumption,
+  AssumptionItemStatus,
+  AssumptionItemType,
+  ImpactClassification,
+  WBSComponent,
+} from "@/lib/types"
+import {
+  calcRiskScore,
+  computeGovernanceSummary,
+  draftAssumptionFromResponse,
+  getEffectiveAssumptionType,
+  getRiskSeverity,
+  isRiskItem,
+} from "@/lib/risks-assumptions-helpers"
+import {
+  confirmClarificationAsAssumption,
+  deleteAssumption,
+  upsertAssumption,
+} from "@/lib/actions"
 
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import { Label } from "@/components/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import { Badge } from "@/components/ui/badge"
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from "@/components/ui/dialog"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
-import { Separator } from "@/components/ui/separator"
-import { Card, CardContent } from "@/components/ui/card"
-
-import { Assumption } from "@/lib/types"
-import { upsertAssumption, deleteAssumption } from "@/lib/actions"
-
-// ── Constants ──────────────────────────────────────────────────────────────────
+interface RisksWorkspaceProps {
+  projectId: string
+  initialItems: Assumption[]
+  wbsComponents?: WBSComponent[]
+}
 
 const CATEGORIES = [
   "Scope",
@@ -60,856 +53,1160 @@ const CATEGORIES = [
   "Commercial",
   "Third Party",
   "Regulatory",
+  "Client Scope Clarification",
+  "Scope & Requirements",
 ]
 
-// ── Form state types ───────────────────────────────────────────────────────────
+const IMPACT_LEVELS: ImpactClassification[] = ["none", "low", "medium", "high"]
 
-type AssumptionFormState = {
-  title: string
-  description: string
-  category: string
-  status: Assumption["status"]
+function parseReqIds(text: string): string[] {
+  return text
+    .split(/[,\s]+/)
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean)
 }
 
-type RiskFormState = {
-  title: string
-  description: string
-  category: string
-  likelihood: "low" | "medium" | "high"
-  impact: "low" | "medium" | "high"
-  mitigation: string
-  owner: string
-  status: Assumption["status"]
+function ImpactBadges({ item }: { item: Assumption }) {
+  const entries: Array<{ label: string; val: ImpactClassification | undefined }> = [
+    { label: "Est", val: item.estimate_impact },
+    { label: "Sched", val: item.schedule_impact },
+    { label: "Comm", val: item.commercial_impact },
+    { label: "Prop", val: item.proposal_impact },
+  ]
+  const active = entries.filter((e) => e.val && e.val !== "none")
+  if (active.length === 0) return null
+
+  const colorFor = (val: ImpactClassification) =>
+    val === "high"
+      ? "border-red-800 bg-red-900/20 text-red-300"
+      : val === "medium"
+      ? "border-amber-800/50 bg-amber-900/20 text-amber-300"
+      : "border-[#1E2D45] bg-[#1E2D45] text-[#94A3B8]"
+
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {active.map((e) => (
+        <span
+          key={e.label}
+          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium capitalize ${colorFor(
+            e.val!
+          )}`}
+        >
+          {e.label}: {e.val}
+        </span>
+      ))}
+    </span>
+  )
 }
 
-const DEFAULT_ASSUMPTION_FORM: AssumptionFormState = {
-  title: "",
-  description: "",
-  category: "",
-  status: "open",
-}
-
-const DEFAULT_RISK_FORM: RiskFormState = {
-  title: "",
-  description: "",
-  category: "",
-  likelihood: "medium",
-  impact: "medium",
-  mitigation: "",
-  owner: "",
-  status: "open",
-}
-
-// ── Helpers ────────────────────────────────────────────────────────────────────
-
-function calcScore(
-  likelihood: "low" | "medium" | "high",
-  impact: "low" | "medium" | "high"
-): number {
-  const m = { low: 1, medium: 2, high: 3 }
-  return m[likelihood] * m[impact]
-}
-
-// ── Sub-components ─────────────────────────────────────────────────────────────
-
-function StatusBadge({ status }: { status: Assumption["status"] }) {
-  const map: Record<Assumption["status"], string> = {
-    open: "bg-blue-900/30 text-blue-300",
-    accepted: "bg-green-900/30 text-green-300",
-    resolved: "bg-[#1E2D45] text-[#94A3B8]",
-    transferred: "bg-orange-900/30 text-orange-300",
+function StatusBadge({ status }: { status: AssumptionItemStatus }) {
+  const map: Record<string, string> = {
+    open: "border-blue-500/30 bg-blue-900/20 text-blue-300",
+    confirmed: "border-emerald-500/30 bg-emerald-900/20 text-emerald-300",
+    accepted: "border-emerald-500/30 bg-emerald-900/20 text-emerald-300",
+    mitigating: "border-purple-500/30 bg-purple-900/20 text-purple-300",
+    rejected: "border-red-800 bg-red-900/20 text-red-300",
+    superseded: "border-[#1E2D45] bg-[#1E2D45] text-[#94A3B8]",
+    resolved: "border-[#1E2D45] bg-[#1E2D45] text-[#94A3B8]",
+    closed: "border-[#1E2D45] bg-[#1E2D45] text-[#94A3B8]",
+    transferred: "border-amber-800/50 bg-amber-900/20 text-amber-300",
   }
   return (
-    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium capitalize ${map[status]}`}>
+    <span
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium capitalize ${
+        map[status] || map.open
+      }`}
+    >
       {status}
     </span>
   )
 }
 
-function ScoreBadge({ score }: { score: number | null }) {
-  if (score === null) return <span className="text-muted-foreground text-xs">—</span>
-  const cls = score >= 6 ? "bg-red-900/30 text-red-300" : score >= 3 ? "bg-yellow-900/30 text-yellow-300" : "bg-green-900/30 text-green-300"
-  return (
-    <span className={`inline-flex items-center justify-center rounded-full w-7 h-7 text-xs font-bold ${cls}`}>
-      {score}
-    </span>
-  )
-}
-
-function LevelBadge({ value }: { value: "low" | "medium" | "high" }) {
-  const map = { low: "bg-green-900/30 text-green-300", medium: "bg-yellow-900/30 text-yellow-300", high: "bg-red-900/30 text-red-300" }
-  return (
-    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium capitalize ${map[value]}`}>
-      {value}
-    </span>
-  )
-}
-
-// ── Risk Matrix ────────────────────────────────────────────────────────────────
-
-function riskMatrixColor(likelihood: "low" | "medium" | "high", impact: "low" | "medium" | "high") {
-  const score = calcScore(likelihood, impact)
-  if (score >= 6) return "bg-red-900/40"
-  if (score >= 3) return "bg-yellow-900/40"
-  return "bg-green-900/40"
-}
-
-function RiskMatrix({ risks }: { risks: Assumption[] }) {
-  const likelihoods: Array<"high" | "medium" | "low"> = ["high", "medium", "low"]
-  const impacts: Array<"low" | "medium" | "high"> = ["low", "medium", "high"]
-
-  return (
-    <div className="mt-6">
-      <h3 className="text-sm font-semibold mb-3 flex items-center gap-2">
-        <ShieldAlert className="h-4 w-4 text-muted-foreground" />
-        Risk Matrix
-      </h3>
-      <div className="overflow-x-auto">
-        <div className="inline-grid" style={{ gridTemplateColumns: "80px repeat(3, 1fr)", minWidth: 400 }}>
-          <div />
-          {impacts.map(imp => (
-            <div key={imp} className="text-center text-xs font-semibold text-muted-foreground pb-1 capitalize">
-              {imp} Impact
-            </div>
-          ))}
-          {likelihoods.map(lik => (
-            <>
-              <div key={`label-${lik}`} className="text-xs font-semibold text-muted-foreground flex items-center pr-2 capitalize">
-                {lik} Likely
-              </div>
-              {impacts.map(imp => {
-                const cellRisks = risks.filter(r => r.likelihood === lik && r.impact === imp)
-                return (
-                  <div
-                    key={`${lik}-${imp}`}
-                    className={`relative min-h-[64px] border border-[#1E2D45] rounded-md m-0.5 p-1.5 flex flex-wrap gap-1 items-start content-start ${riskMatrixColor(lik, imp)}`}
-                  >
-                    {cellRisks.map(r => (
-                      <div
-                        key={r.id}
-                        title={r.title || "Untitled risk"}
-                        className="relative group w-5 h-5 rounded-full bg-[#1E2D45] border border-[#2D3F5A] text-[9px] font-bold flex items-center justify-center cursor-default shadow-sm overflow-visible"
-                      >
-                        <span className="sr-only">{r.title}</span>
-                        <span className="absolute z-10 bottom-full mb-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[#0A0F1E] text-white text-[10px] px-1.5 py-0.5 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg">
-                          {r.title || "Untitled"}
-                        </span>
-                        <span className="text-[#94A3B8]">R</span>
-                      </div>
-                    ))}
-                  </div>
-                )
-              })}
-            </>
-          ))}
-        </div>
-      </div>
-      <div className="flex gap-4 mt-3 text-xs text-muted-foreground">
-        <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-green-900/40 border border-green-800" /> Low (1–2)</span>
-        <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-yellow-900/40 border border-yellow-800" /> Medium (3–4)</span>
-        <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-red-900/40 border border-red-800" /> High (6–9)</span>
-      </div>
-    </div>
-  )
-}
-
-// ── Main Component ─────────────────────────────────────────────────────────────
-
-interface RisksWorkspaceProps {
-  projectId: string
-  initialItems: Assumption[]
-}
-
-export function RisksWorkspace({ projectId, initialItems }: RisksWorkspaceProps) {
-  const router = useRouter()
+export function RisksWorkspace({
+  projectId,
+  initialItems,
+  wbsComponents = [],
+}: RisksWorkspaceProps) {
   const [items, setItems] = useState<Assumption[]>(initialItems)
   const [activeTab, setActiveTab] = useState<"assumptions" | "risks">("assumptions")
+  const [assumptionFilter, setAssumptionFilter] = useState<
+    "all" | "open" | "clarifications" | "confirmed" | "closed"
+  >("all")
+  const [riskFilter, setRiskFilter] = useState<
+    "open" | "high" | "medium" | "low" | "resolved" | "all"
+  >("open")
 
-  // ── Assumption form state (independent)
-  const [assumptionForm, setAssumptionForm] = useState<AssumptionFormState>(DEFAULT_ASSUMPTION_FORM)
-  const [editingAssumptionId, setEditingAssumptionId] = useState<string | null>(null)
-  const [showAssumptionDialog, setShowAssumptionDialog] = useState(false)
-  const [savingAssumption, setSavingAssumption] = useState(false)
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const [editingItem, setEditingItem] = useState<Assumption | null>(null)
+  const [reqIdsText, setReqIdsText] = useState("")
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
+  const [confirmTitleDraft, setConfirmTitleDraft] = useState("")
+  const [saving, setSaving] = useState(false)
 
-  // ── Risk form state (completely separate — never shares data with assumption form)
-  const [riskForm, setRiskForm] = useState<RiskFormState>(DEFAULT_RISK_FORM)
-  const [editingRiskId, setEditingRiskId] = useState<string | null>(null)
-  const [showRiskDialog, setShowRiskDialog] = useState(false)
-  const [savingRisk, setSavingRisk] = useState(false)
+  const governance = useMemo(() => computeGovernanceSummary(items), [items])
 
-  // ── Delete confirmation
-  const [deleteId, setDeleteId] = useState<string | null>(null)
+  const wbsById = useMemo(() => {
+    const map = new Map<string, WBSComponent>()
+    for (const w of wbsComponents) map.set(w.id, w)
+    return map
+  }, [wbsComponents])
 
-  // ── Derived
-  const assumptions = items.filter(i => i.type === "assumption")
-  const risks = items.filter(i => i.type === "risk")
-
-  const openAssumptionCount = assumptions.filter(a => a.status === "open").length
-  const highRisks = risks.filter(r => (r.risk_score ?? 0) >= 6).length
-  const medRisks = risks.filter(r => { const s = r.risk_score ?? 0; return s >= 3 && s < 6 }).length
-  const lowRisks = risks.filter(r => (r.risk_score ?? 0) < 3).length
-
-  // ── Live risk score (updates as likelihood/impact dropdowns change)
-  const liveRiskScore = useMemo(
-    () => calcScore(riskForm.likelihood, riskForm.impact),
-    [riskForm.likelihood, riskForm.impact]
+  const assumptionsList = useMemo(
+    () => items.filter((i) => !isRiskItem(i)),
+    [items]
   )
+  const risksList = useMemo(() => items.filter((i) => isRiskItem(i)), [items])
 
-  // ── Assumption handlers ────────────────────────────────────────────────────
-
-  const handleAddAssumption = () => {
-    setAssumptionForm(DEFAULT_ASSUMPTION_FORM)
-    setEditingAssumptionId(null)
-    setShowAssumptionDialog(true)
-  }
-
-  const handleEditAssumption = (a: Assumption) => {
-    setAssumptionForm({
-      title: a.title,
-      description: a.description ?? "",
-      category: a.category ?? "",
-      status: a.status,
+  const filteredAssumptions = useMemo(() => {
+    return assumptionsList.filter((item) => {
+      const effType = getEffectiveAssumptionType(item)
+      if (assumptionFilter === "open") return item.status === "open"
+      if (assumptionFilter === "clarifications") return effType === "clarification"
+      if (assumptionFilter === "confirmed")
+        return item.status === "confirmed" || item.status === "accepted"
+      if (assumptionFilter === "closed")
+        return item.status === "rejected" || item.status === "superseded"
+      return true
     })
-    setEditingAssumptionId(a.id)
-    setShowAssumptionDialog(true)
+  }, [assumptionsList, assumptionFilter])
+
+  const filteredRisks = useMemo(() => {
+    return risksList.filter((item) => {
+      const sev = getRiskSeverity(item.risk_score, item.likelihood, item.impact)
+      const isResolved = item.status === "resolved" || item.status === "closed"
+      if (riskFilter === "open") return !isResolved
+      if (riskFilter === "resolved") return isResolved
+      if (riskFilter === "high") return !isResolved && sev === "high"
+      if (riskFilter === "medium") return !isResolved && sev === "medium"
+      if (riskFilter === "low") return !isResolved && sev === "low"
+      return true
+    })
+  }, [risksList, riskFilter])
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
-  const handleCancelAssumption = () => {
-    setAssumptionForm(DEFAULT_ASSUMPTION_FORM)
-    setEditingAssumptionId(null)
-    setShowAssumptionDialog(false)
+  const startNewAssumption = () => {
+    const fresh: Assumption = {
+      id: uuidv4(),
+      project_id: projectId,
+      type: "assumption",
+      title: "",
+      description: "",
+      category: "Scope",
+      likelihood: "medium",
+      impact: "medium",
+      risk_score: null,
+      mitigation: null,
+      owner: null,
+      status: "open",
+      sort_order: items.length + 1,
+      source: "manual",
+      source_requirement_ids: [],
+      related_wbs_ids: [],
+      customer_response: "",
+      estimate_impact: "none",
+      schedule_impact: "none",
+      commercial_impact: "none",
+      proposal_impact: "none",
+      notes: "",
+      created_at: new Date().toISOString(),
+    }
+    setEditingItem(fresh)
+    setReqIdsText("")
+    setActiveTab("assumptions")
   }
 
-  const handleSaveAssumption = async () => {
-    if (!assumptionForm.title.trim()) {
+  const startNewRisk = () => {
+    const fresh: Assumption = {
+      id: uuidv4(),
+      project_id: projectId,
+      type: "risk",
+      title: "",
+      description: "",
+      category: "Technical",
+      likelihood: "medium",
+      impact: "medium",
+      risk_score: 4,
+      mitigation: "",
+      owner: "",
+      status: "open",
+      sort_order: items.length + 1,
+      source: "manual",
+      source_requirement_ids: [],
+      related_wbs_ids: [],
+      customer_response: null,
+      estimate_impact: "none",
+      schedule_impact: "none",
+      commercial_impact: "none",
+      proposal_impact: "none",
+      notes: "",
+      created_at: new Date().toISOString(),
+    }
+    setEditingItem(fresh)
+    setReqIdsText("")
+    setActiveTab("risks")
+  }
+
+  const startEditing = (item: Assumption) => {
+    setEditingItem({
+      ...item,
+      source_requirement_ids: [...(item.source_requirement_ids || [])],
+      related_wbs_ids: [...(item.related_wbs_ids || [])],
+    })
+    setReqIdsText((item.source_requirement_ids || []).join(", "))
+  }
+
+  const handleSaveEdit = async () => {
+    if (!editingItem || !editingItem.title.trim()) {
       toast.error("Title is required")
       return
     }
-    setSavingAssumption(true)
-    const now = new Date().toISOString()
+    setSaving(true)
     try {
-      if (editingAssumptionId) {
-        const existing = items.find(i => i.id === editingAssumptionId)!
-        const updated: Assumption = {
-          ...existing,
-          title: assumptionForm.title.trim(),
-          description: assumptionForm.description.trim() || null,
-          category: assumptionForm.category || null,
-          status: assumptionForm.status,
-        }
-        await upsertAssumption(projectId, updated)
-        setItems(prev => prev.map(i => i.id === editingAssumptionId ? updated : i))
-        toast.success("Assumption updated")
-      } else {
-        const newItem: Assumption = {
-          id: uuidv4(),
-          project_id: projectId,
-          type: "assumption",
-          title: assumptionForm.title.trim(),
-          description: assumptionForm.description.trim() || null,
-          category: assumptionForm.category || null,
-          likelihood: "low",
-          impact: "low",
-          risk_score: null,
-          mitigation: null,
-          owner: null,
-          status: assumptionForm.status,
-          sort_order: items.length,
-          created_at: now,
-        }
-        await upsertAssumption(projectId, newItem)
-        setItems(prev => [...prev, newItem])
-        toast.success("Assumption added")
+      const updated: Assumption = {
+        ...editingItem,
+        title: editingItem.title.trim(),
+        source_requirement_ids: parseReqIds(reqIdsText),
+        risk_score:
+          editingItem.type === "risk"
+            ? calcRiskScore(editingItem.likelihood, editingItem.impact)
+            : editingItem.risk_score,
+        updated_at: new Date().toISOString(),
       }
-      setAssumptionForm(DEFAULT_ASSUMPTION_FORM)
-      setEditingAssumptionId(null)
-      setShowAssumptionDialog(false)
-      router.refresh()
+      await upsertAssumption(projectId, updated)
+      setItems((prev) => {
+        const exists = prev.some((i) => i.id === updated.id)
+        return exists
+          ? prev.map((i) => (i.id === updated.id ? updated : i))
+          : [...prev, updated]
+      })
+      setEditingItem(null)
+      toast.success(
+        updated.type === "risk" ? "Risk saved" : "Assumption / Clarification saved"
+      )
     } catch {
-      toast.error("Failed to save assumption")
+      toast.error("Failed to save record")
     } finally {
-      setSavingAssumption(false)
+      setSaving(false)
     }
   }
 
-  // ── Risk handlers ──────────────────────────────────────────────────────────
-
-  const handleAddRisk = () => {
-    setRiskForm(DEFAULT_RISK_FORM)
-    setEditingRiskId(null)
-    setShowRiskDialog(true)
+  const handleQuickStatus = async (
+    item: Assumption,
+    nextStatus: AssumptionItemStatus
+  ) => {
+    setSaving(true)
+    try {
+      const updated: Assumption = {
+        ...item,
+        status: nextStatus,
+        updated_at: new Date().toISOString(),
+      }
+      await upsertAssumption(projectId, updated)
+      setItems((prev) => prev.map((i) => (i.id === item.id ? updated : i)))
+      toast.success(`Updated status to ${nextStatus}`)
+    } catch {
+      toast.error("Failed to update status")
+    } finally {
+      setSaving(false)
+    }
   }
 
-  const handleEditRisk = (r: Assumption) => {
-    setRiskForm({
-      title: r.title,
-      description: r.description ?? "",
-      category: r.category ?? "",
-      likelihood: r.likelihood,
-      impact: r.impact,
-      mitigation: r.mitigation ?? "",
-      owner: r.owner ?? "",
-      status: r.status,
-    })
-    setEditingRiskId(r.id)
-    setShowRiskDialog(true)
-  }
-
-  const handleCancelRisk = () => {
-    setRiskForm(DEFAULT_RISK_FORM)
-    setEditingRiskId(null)
-    setShowRiskDialog(false)
-  }
-
-  const handleSaveRisk = async () => {
-    if (!riskForm.title.trim()) {
-      toast.error("Title is required")
+  const handleConfirmClarification = async (item: Assumption) => {
+    const nextTitle = confirmTitleDraft.trim()
+    if (!nextTitle) {
+      toast.error("Confirmed assumption statement cannot be empty")
       return
     }
-    setSavingRisk(true)
-    const now = new Date().toISOString()
+    setSaving(true)
     try {
-      if (editingRiskId) {
-        const existing = items.find(i => i.id === editingRiskId)!
-        const updated: Assumption = {
-          ...existing,
-          title: riskForm.title.trim(),
-          description: riskForm.description.trim() || null,
-          category: riskForm.category || null,
-          likelihood: riskForm.likelihood,
-          impact: riskForm.impact,
-          risk_score: liveRiskScore,
-          mitigation: riskForm.mitigation.trim() || null,
-          owner: riskForm.owner.trim() || null,
-          status: riskForm.status,
-        }
-        await upsertAssumption(projectId, updated)
-        setItems(prev => prev.map(i => i.id === editingRiskId ? updated : i))
-        toast.success("Risk updated")
-      } else {
-        const newItem: Assumption = {
-          id: uuidv4(),
-          project_id: projectId,
-          type: "risk",
-          title: riskForm.title.trim(),
-          description: riskForm.description.trim() || null,
-          category: riskForm.category || null,
-          likelihood: riskForm.likelihood,
-          impact: riskForm.impact,
-          risk_score: liveRiskScore,
-          mitigation: riskForm.mitigation.trim() || null,
-          owner: riskForm.owner.trim() || null,
-          status: riskForm.status,
-          sort_order: items.length,
-          created_at: now,
-        }
-        await upsertAssumption(projectId, newItem)
-        setItems(prev => [...prev, newItem])
-        toast.success("Risk added")
-      }
-      setRiskForm(DEFAULT_RISK_FORM)
-      setEditingRiskId(null)
-      setShowRiskDialog(false)
-      router.refresh()
+      await confirmClarificationAsAssumption(projectId, item.id, nextTitle)
+      setItems((prev) =>
+        prev.map((i) =>
+          i.id === item.id
+            ? {
+                ...i,
+                type: "assumption",
+                status: "confirmed",
+                title: nextTitle,
+                updated_at: new Date().toISOString(),
+              }
+            : i
+        )
+      )
+      setConfirmingId(null)
+      toast.success("Confirmed as authoritative assumption")
     } catch {
-      toast.error("Failed to save risk")
+      toast.error("Failed to confirm assumption")
     } finally {
-      setSavingRisk(false)
+      setSaving(false)
     }
   }
 
-  // ── Delete handler ─────────────────────────────────────────────────────────
-
-  const handleDelete = async () => {
-    if (!deleteId) return
-    const prev = items
-    setItems(cur => cur.filter(i => i.id !== deleteId))
-    setDeleteId(null)
+  const handleDelete = async (id: string) => {
+    setSaving(true)
     try {
-      await deleteAssumption(projectId, deleteId)
-      toast.success("Deleted")
-      router.refresh()
+      await deleteAssumption(projectId, id)
+      setItems((prev) => prev.filter((i) => i.id !== id))
+      if (editingItem?.id === id) setEditingItem(null)
+      toast.success("Record deleted")
     } catch {
-      toast.error("Failed to delete")
-      setItems(prev)
+      toast.error("Failed to delete record")
+    } finally {
+      setSaving(false)
     }
   }
-
-  // ── Render ─────────────────────────────────────────────────────────────────
 
   return (
-    <div className="space-y-6">
-
-      {/* Summary counts bar */}
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border bg-muted/40 px-4 py-3">
-        <div className="flex items-center gap-2 text-sm">
-          <CheckCircle2 className="h-4 w-4 text-blue-500" />
-          <span className="font-medium text-muted-foreground">Assumptions:</span>
-          <span className="font-semibold">{openAssumptionCount} open</span>
-        </div>
-        <Separator orientation="vertical" className="h-4 hidden sm:block" />
-        <div className="flex items-center gap-2 text-sm">
-          <ShieldAlert className="h-4 w-4 text-orange-500" />
-          <span className="font-medium text-muted-foreground">Risks:</span>
-          <span className="inline-flex items-center gap-1">
-            <span className="inline-flex items-center rounded-full bg-red-100 text-red-800 px-2 py-0.5 text-xs font-semibold">{highRisks} High</span>
-            <span className="inline-flex items-center rounded-full bg-yellow-100 text-yellow-800 px-2 py-0.5 text-xs font-semibold">{medRisks} Medium</span>
-            <span className="inline-flex items-center rounded-full bg-green-100 text-green-800 px-2 py-0.5 text-xs font-semibold">{lowRisks} Low</span>
-          </span>
-        </div>
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-          <Clock className="h-3.5 w-3.5" />
-          Score = Likelihood × Impact (low=1, med=2, high=3)
-        </div>
-      </div>
-
-      {/* Tab toggle */}
-      <div className="flex items-center gap-1 rounded-lg border bg-muted/30 p-1 w-fit">
-        <button
-          onClick={() => setActiveTab("assumptions")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-            activeTab === "assumptions" ? "bg-background shadow text-foreground" : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Assumptions
-          {openAssumptionCount > 0 && (
-            <span className="ml-2 inline-flex items-center justify-center rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold w-4 h-4">
-              {openAssumptionCount}
-            </span>
-          )}
-        </button>
-        <button
-          onClick={() => setActiveTab("risks")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-            activeTab === "risks" ? "bg-background shadow text-foreground" : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Risks
-          {risks.length > 0 && (
-            <span className={`ml-2 inline-flex items-center justify-center rounded-full text-[10px] font-bold w-4 h-4 ${highRisks > 0 ? "bg-red-100 text-red-700" : "bg-gray-100 text-gray-600"}`}>
-              {risks.length}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {/* ── ASSUMPTIONS TAB ───────────────────────────────────────────────────── */}
-      {activeTab === "assumptions" && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-blue-500" />
-              Assumptions
-              <span className="text-muted-foreground font-normal text-sm">({assumptions.length})</span>
-            </h2>
-            <Button onClick={handleAddAssumption} className="bg-sidebar text-white hover:bg-sidebar-accent gap-2" size="sm">
-              <Plus className="h-4 w-4" />
-              Add Assumption
-            </Button>
+    <div className="space-y-6 pb-10">
+      {/* Top Risk & Assumption Summary Header */}
+      <div className="rounded-xl border border-[#1E2D45] bg-[#111827] p-6 shadow-sm">
+        <div className="flex flex-col gap-4 border-b border-[#1E2D45] pb-4 md:flex-row md:items-center md:justify-between">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <ShieldAlert className="h-5 w-5 text-blue-400" />
+              <h1 className="text-lg font-semibold text-[#F1F5F9]">
+                Risks &amp; Assumptions Governance
+              </h1>
+            </div>
+            <p className="mt-1 text-xs text-[#94A3B8]">
+              Track clarifications, confirmed assumptions, dependencies, and deterministic risk scoring before Proposal and Final Review.
+            </p>
           </div>
 
-          <div className="rounded-md border border-[#1E2D45] bg-[#111827] overflow-hidden">
-            <Table>
-              <TableHeader className="bg-[#0D1526]">
-                <TableRow>
-                  <TableHead className="w-[50px]">#</TableHead>
-                  <TableHead>Title</TableHead>
-                  <TableHead className="w-[140px]">Category</TableHead>
-                  <TableHead>Description</TableHead>
-                  <TableHead className="w-[120px]">Status</TableHead>
-                  <TableHead className="w-[90px] text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {assumptions.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="h-32 text-center">
-                      <div className="flex flex-col items-center justify-center gap-3">
-                        <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center">
-                          <CheckCircle2 className="h-5 w-5 text-muted-foreground" />
-                        </div>
-                        <div className="space-y-1">
-                          <p className="font-medium">No assumptions yet</p>
-                          <p className="text-sm text-muted-foreground">Document project assumptions to track scope boundaries.</p>
-                        </div>
-                        <Button size="sm" variant="secondary" onClick={handleAddAssumption}>
-                          <Plus className="h-3.5 w-3.5 mr-1" /> Add First Assumption
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  assumptions.map((a, idx) => (
-                    <TableRow key={a.id} className="group">
-                      <TableCell className="text-muted-foreground font-mono text-xs">{idx + 1}</TableCell>
-                      <TableCell className="font-medium max-w-[200px]">
-                        <span className="line-clamp-2">{a.title || <span className="text-muted-foreground italic">Untitled</span>}</span>
-                      </TableCell>
-                      <TableCell>
-                        {a.category
-                          ? <Badge variant="outline" className="text-xs font-normal">{a.category}</Badge>
-                          : <span className="text-muted-foreground text-xs">—</span>
-                        }
-                      </TableCell>
-                      <TableCell className="text-sm text-muted-foreground max-w-[260px]">
-                        <span className="line-clamp-2">{a.description || "—"}</span>
-                      </TableCell>
-                      <TableCell><StatusBadge status={a.status} /></TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={() => handleEditAssumption(a)}>
-                            <Edit className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-red-600" onClick={() => setDeleteId(a.id)}>
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        </div>
-      )}
-
-      {/* ── RISKS TAB ─────────────────────────────────────────────────────────── */}
-      {activeTab === "risks" && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-orange-500" />
-              Risks
-              <span className="text-muted-foreground font-normal text-sm">({risks.length})</span>
-            </h2>
-            <Button onClick={handleAddRisk} className="bg-sidebar text-white hover:bg-sidebar-accent gap-2" size="sm">
-              <Plus className="h-4 w-4" />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={startNewAssumption}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E2D45] bg-[#0D1526] px-3 py-1.5 text-xs font-medium text-[#F1F5F9] hover:bg-[#1E2D45]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Assumption / Clarification
+            </button>
+            <button
+              type="button"
+              onClick={startNewRisk}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
               Add Risk
-            </Button>
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Cards */}
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+          <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3.5">
+            <p className="font-medium text-[#94A3B8]">Assumptions &amp; Clarifications</p>
+            <p className="mt-1 text-base font-semibold text-[#F1F5F9]">
+              {governance.openAssumptionCount} Open • {governance.confirmedAssumptionCount} Confirmed
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+              {governance.openClarificationCount} open clarifications ({governance.openMaterialClarificationCount} material)
+            </p>
           </div>
 
-          <div className="rounded-md border border-[#1E2D45] bg-[#111827] overflow-hidden">
-            <Table>
-              <TableHeader className="bg-[#0D1526]">
-                <TableRow>
-                  <TableHead className="w-[50px]">#</TableHead>
-                  <TableHead>Title</TableHead>
-                  <TableHead className="w-[130px]">Category</TableHead>
-                  <TableHead className="w-[110px]">Likelihood</TableHead>
-                  <TableHead className="w-[100px]">Impact</TableHead>
-                  <TableHead className="w-[70px] text-center">Score</TableHead>
-                  <TableHead>Mitigation</TableHead>
-                  <TableHead className="w-[120px]">Owner</TableHead>
-                  <TableHead className="w-[120px]">Status</TableHead>
-                  <TableHead className="w-[90px] text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {risks.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={10} className="h-32 text-center">
-                      <div className="flex flex-col items-center justify-center gap-3">
-                        <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center">
-                          <ShieldAlert className="h-5 w-5 text-muted-foreground" />
-                        </div>
-                        <div className="space-y-1">
-                          <p className="font-medium">No risks logged</p>
-                          <p className="text-sm text-muted-foreground">Identify and track project risks here.</p>
-                        </div>
-                        <Button size="sm" variant="secondary" onClick={handleAddRisk}>
-                          <Plus className="h-3.5 w-3.5 mr-1" /> Add First Risk
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  risks.map((r, idx) => (
-                    <TableRow key={r.id} className="group">
-                      <TableCell className="text-muted-foreground font-mono text-xs">{idx + 1}</TableCell>
-                      <TableCell className="font-medium max-w-[160px]">
-                        <span className="line-clamp-2">{r.title || <span className="text-muted-foreground italic">Untitled</span>}</span>
-                      </TableCell>
-                      <TableCell>
-                        {r.category
-                          ? <Badge variant="outline" className="text-xs font-normal">{r.category}</Badge>
-                          : <span className="text-muted-foreground text-xs">—</span>
-                        }
-                      </TableCell>
-                      <TableCell><LevelBadge value={r.likelihood} /></TableCell>
-                      <TableCell><LevelBadge value={r.impact} /></TableCell>
-                      <TableCell className="text-center"><ScoreBadge score={r.risk_score} /></TableCell>
-                      <TableCell className="text-sm text-muted-foreground max-w-[180px]">
-                        <span className="line-clamp-2">{r.mitigation || "—"}</span>
-                      </TableCell>
-                      <TableCell className="text-sm">{r.owner || <span className="text-muted-foreground">—</span>}</TableCell>
-                      <TableCell><StatusBadge status={r.status} /></TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={() => handleEditRisk(r)}>
-                            <Edit className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-red-600" onClick={() => setDeleteId(r.id)}>
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+          <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3.5">
+            <p className="font-medium text-[#94A3B8]">Risks by Severity</p>
+            <p className="mt-1 text-base font-semibold text-[#F1F5F9]">
+              <span className="text-red-300">{governance.riskHighTotal} High</span> •{" "}
+              <span className="text-amber-300">{governance.riskMediumTotal} Medium</span> •{" "}
+              <span className="text-emerald-300">{governance.riskLowTotal} Low</span>
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+              {governance.openRiskCount} active • {governance.resolvedRiskCount} resolved
+            </p>
           </div>
 
-          <Card>
-            <CardContent className="pt-4">
-              <RiskMatrix risks={risks} />
-            </CardContent>
-          </Card>
+          <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3.5">
+            <p className="font-medium text-[#94A3B8]">High-Impact Assumptions</p>
+            <p className="mt-1 text-base font-semibold text-[#F1F5F9]">
+              Est: {governance.assumptionsHighEstimateImpact} • Sched: {governance.assumptionsHighScheduleImpact} • Comm: {governance.assumptionsHighCommercialImpact}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+              Inform decisions without auto-altering totals
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3.5">
+            <p className="font-medium text-[#94A3B8]">Governance Blockers</p>
+            <p
+              className={`mt-1 text-base font-semibold ${
+                governance.criticalGovernanceBlockers.length > 0
+                  ? "text-red-300"
+                  : "text-emerald-300"
+              }`}
+            >
+              {governance.criticalGovernanceBlockers.length}{" "}
+              {governance.criticalGovernanceBlockers.length === 1 ? "Blocker" : "Blockers"}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+              High commercial/estimate open items or unmitigated high risks
+            </p>
+          </div>
+        </div>
+
+        {/* Presales Governance Signals */}
+        {governance.signals.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {governance.signals.map((sig, i) => (
+              <span
+                key={i}
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-800/50 bg-amber-900/20 px-3 py-1 text-[11px] font-medium text-amber-300"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                {sig}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Inline Editor Drawer */}
+      {editingItem && (
+        <div className="space-y-4 rounded-xl border border-blue-500/40 bg-blue-900/10 p-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[#F1F5F9]">
+              {editingItem.type === "risk"
+                ? "Edit / Add Risk"
+                : "Edit / Add Assumption or Clarification"}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setEditingItem(null)}
+              className="text-xs text-[#94A3B8] hover:text-[#F1F5F9]"
+            >
+              Cancel
+            </button>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-4">
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-medium text-[#94A3B8]">
+                Title / Statement
+              </label>
+              <input
+                type="text"
+                value={editingItem.title}
+                onChange={(e) =>
+                  setEditingItem({ ...editingItem, title: e.target.value })
+                }
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+              />
+            </div>
+
+            {editingItem.type !== "risk" && (
+              <div>
+                <label className="block text-[11px] font-medium text-[#94A3B8]">
+                  Type
+                </label>
+                <select
+                  value={editingItem.type}
+                  onChange={(e) =>
+                    setEditingItem({
+                      ...editingItem,
+                      type: e.target.value as AssumptionItemType,
+                    })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+                >
+                  <option value="clarification">Clarification</option>
+                  <option value="assumption">Assumption</option>
+                  <option value="dependency">Dependency</option>
+                  <option value="constraint">Constraint</option>
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-medium text-[#94A3B8]">
+                Category
+              </label>
+              <select
+                value={editingItem.category || "Scope"}
+                onChange={(e) =>
+                  setEditingItem({ ...editingItem, category: e.target.value })
+                }
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+              >
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-[#94A3B8]">
+              Description
+            </label>
+            <textarea
+              rows={2}
+              value={editingItem.description || ""}
+              onChange={(e) =>
+                setEditingItem({ ...editingItem, description: e.target.value })
+              }
+              className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+            />
+          </div>
+
+          {editingItem.type !== "risk" ? (
+            <div>
+              <label className="block text-[11px] font-medium text-[#94A3B8]">
+                Customer Response / Resolution
+              </label>
+              <textarea
+                rows={2}
+                value={editingItem.customer_response || ""}
+                onChange={(e) =>
+                  setEditingItem({
+                    ...editingItem,
+                    customer_response: e.target.value,
+                  })
+                }
+                placeholder="Record customer clarification answer here..."
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+              />
+            </div>
+          ) : (
+            <div className="grid gap-3 md:grid-cols-4">
+              <div>
+                <label className="block text-[11px] font-medium text-[#94A3B8]">
+                  Likelihood
+                </label>
+                <select
+                  value={editingItem.likelihood}
+                  onChange={(e) =>
+                    setEditingItem({
+                      ...editingItem,
+                      likelihood: e.target.value as "low" | "medium" | "high",
+                    })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+                >
+                  <option value="low">Low (1)</option>
+                  <option value="medium">Medium (2)</option>
+                  <option value="high">High (3)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#94A3B8]">
+                  Impact
+                </label>
+                <select
+                  value={editingItem.impact}
+                  onChange={(e) =>
+                    setEditingItem({
+                      ...editingItem,
+                      impact: e.target.value as "low" | "medium" | "high",
+                    })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+                >
+                  <option value="low">Low (1)</option>
+                  <option value="medium">Medium (2)</option>
+                  <option value="high">High (3)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#94A3B8]">
+                  Calculated Score &amp; Severity
+                </label>
+                <div className="mt-1 rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]">
+                  {(() => {
+                    const sc = calcRiskScore(editingItem.likelihood, editingItem.impact)
+                    const sev = getRiskSeverity(sc)
+                    return `Score: ${sc} (${sev.toUpperCase()})`
+                  })()}
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#94A3B8]">
+                  Owner
+                </label>
+                <input
+                  type="text"
+                  value={editingItem.owner || ""}
+                  onChange={(e) =>
+                    setEditingItem({ ...editingItem, owner: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+                />
+              </div>
+              <div className="md:col-span-4">
+                <label className="block text-[11px] font-medium text-[#94A3B8]">
+                  Mitigation Plan
+                </label>
+                <textarea
+                  rows={2}
+                  value={editingItem.mitigation || ""}
+                  onChange={(e) =>
+                    setEditingItem({ ...editingItem, mitigation: e.target.value })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* 4-Dimension Impact Classifications */}
+          <div className="grid gap-3 md:grid-cols-4">
+            {(
+              [
+                ["Estimate Impact", "estimate_impact"],
+                ["Schedule Impact", "schedule_impact"],
+                ["Commercial Impact", "commercial_impact"],
+                ["Proposal Impact", "proposal_impact"],
+              ] as const
+            ).map(([label, field]) => (
+              <div key={field}>
+                <label className="block text-[11px] font-medium text-[#94A3B8]">
+                  {label}
+                </label>
+                <select
+                  value={editingItem[field] || "none"}
+                  onChange={(e) =>
+                    setEditingItem({
+                      ...editingItem,
+                      [field]: e.target.value as ImpactClassification,
+                    })
+                  }
+                  className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs capitalize text-[#F1F5F9]"
+                >
+                  {IMPACT_LEVELS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </div>
+
+          {/* Traceability & Notes */}
+          <div className="grid gap-3 md:grid-cols-2">
+            <div>
+              <label className="block text-[11px] font-medium text-[#94A3B8]">
+                Related Requirement IDs (comma-separated, e.g. REQ-001, REQ-004)
+              </label>
+              <input
+                type="text"
+                value={reqIdsText}
+                onChange={(e) => setReqIdsText(e.target.value)}
+                placeholder="REQ-001, REQ-003"
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#94A3B8]">
+                Governance Notes
+              </label>
+              <input
+                type="text"
+                value={editingItem.notes || ""}
+                onChange={(e) =>
+                  setEditingItem({ ...editingItem, notes: e.target.value })
+                }
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+              />
+            </div>
+          </div>
+
+          {editingItem.type === "risk" && wbsComponents.length > 0 && (
+            <div>
+              <label className="block text-[11px] font-medium text-[#94A3B8]">
+                Related WBS Components
+              </label>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {wbsComponents.map((wbs) => {
+                  const selected = (editingItem.related_wbs_ids || []).includes(
+                    wbs.id
+                  )
+                  return (
+                    <button
+                      key={wbs.id}
+                      type="button"
+                      onClick={() => {
+                        const cur = editingItem.related_wbs_ids || []
+                        const next = selected
+                          ? cur.filter((id) => id !== wbs.id)
+                          : [...cur, wbs.id]
+                        setEditingItem({ ...editingItem, related_wbs_ids: next })
+                      }}
+                      className={`rounded border px-2 py-0.5 text-[11px] ${
+                        selected
+                          ? "border-blue-500 bg-blue-900/20 text-blue-300 font-medium"
+                          : "border-[#1E2D45] bg-[#111827] text-[#94A3B8]"
+                      }`}
+                    >
+                      {wbs.component_name}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleSaveEdit}
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+              Save
+            </button>
+          </div>
         </div>
       )}
 
-      {/* ── ASSUMPTION DIALOG (blue accent) ───────────────────────────────────── */}
-      <Dialog open={showAssumptionDialog} onOpenChange={open => { if (!open) handleCancelAssumption() }}>
-        <DialogContent className="sm:max-w-lg">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-blue-500 rounded-t-lg" />
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-blue-500" />
-              {editingAssumptionId ? "Edit Assumption" : "Add Assumption"}
-            </DialogTitle>
-          </DialogHeader>
+      {/* Internal View Switcher: Assumptions | Risks */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("assumptions")}
+            className={`rounded-lg border px-3.5 py-1.5 text-xs font-medium ${
+              activeTab === "assumptions"
+                ? "border-blue-500 bg-blue-900/20 text-blue-300"
+                : "border-[#1E2D45] bg-[#111827] text-[#94A3B8] hover:bg-[#1E2D45]"
+            }`}
+          >
+            Assumptions &amp; Clarifications ({assumptionsList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("risks")}
+            className={`rounded-lg border px-3.5 py-1.5 text-xs font-medium ${
+              activeTab === "risks"
+                ? "border-blue-500 bg-blue-900/20 text-blue-300"
+                : "border-[#1E2D45] bg-[#111827] text-[#94A3B8] hover:bg-[#1E2D45]"
+            }`}
+          >
+            Risks ({risksList.length})
+          </button>
+        </div>
 
-          <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="a-title">Title <span className="text-red-500">*</span></Label>
-              <Input
-                id="a-title"
-                value={assumptionForm.title}
-                onChange={e => setAssumptionForm(f => ({ ...f, title: e.target.value }))}
-                placeholder="Describe the assumption…"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>Category</Label>
-              <Select value={assumptionForm.category} onValueChange={v => setAssumptionForm(f => ({ ...f, category: v ?? "" }))}>
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select category" />
-                </SelectTrigger>
-                <SelectContent>
-                  {CATEGORIES.map(cat => (
-                    <SelectItem key={cat} value={cat}>{cat}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="a-desc">Description</Label>
-              <Textarea
-                id="a-desc"
-                value={assumptionForm.description}
-                onChange={e => setAssumptionForm(f => ({ ...f, description: e.target.value }))}
-                placeholder="Additional detail…"
-                rows={3}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>Status</Label>
-              <Select value={assumptionForm.status} onValueChange={v => setAssumptionForm(f => ({ ...f, status: v as Assumption["status"] }))}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="open">Open</SelectItem>
-                  <SelectItem value="accepted">Accepted</SelectItem>
-                  <SelectItem value="resolved">Resolved</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+        {/* Filters */}
+        {activeTab === "assumptions" ? (
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {(
+              [
+                ["all", "All"],
+                ["open", "Open"],
+                ["clarifications", "Clarifications"],
+                ["confirmed", "Confirmed"],
+                ["closed", "Rejected / Superseded"],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setAssumptionFilter(val)}
+                className={`rounded-md border px-2.5 py-1 text-[11px] ${
+                  assumptionFilter === val
+                    ? "border-blue-500 bg-blue-900/20 text-blue-300"
+                    : "border-[#1E2D45] bg-[#111827] text-[#94A3B8]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={handleCancelAssumption} disabled={savingAssumption}>Cancel</Button>
-            <Button onClick={handleSaveAssumption} disabled={savingAssumption} className="bg-sidebar text-white hover:bg-sidebar-accent">
-              {savingAssumption ? "Saving…" : editingAssumptionId ? "Save Changes" : "Add Assumption"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* ── RISK DIALOG (amber accent) ─────────────────────────────────────────── */}
-      <Dialog open={showRiskDialog} onOpenChange={open => { if (!open) handleCancelRisk() }}>
-        <DialogContent className="sm:max-w-lg">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-amber-500 rounded-t-lg" />
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
-              {editingRiskId ? "Edit Risk" : "Add Risk"}
-            </DialogTitle>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="r-title">Title <span className="text-red-500">*</span></Label>
-              <Input
-                id="r-title"
-                value={riskForm.title}
-                onChange={e => setRiskForm(f => ({ ...f, title: e.target.value }))}
-                placeholder="Describe the risk…"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>Category</Label>
-              <Select value={riskForm.category} onValueChange={v => setRiskForm(f => ({ ...f, category: v ?? "" }))}>
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select category" />
-                </SelectTrigger>
-                <SelectContent>
-                  {CATEGORIES.map(cat => (
-                    <SelectItem key={cat} value={cat}>{cat}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="r-desc">Description</Label>
-              <Textarea
-                id="r-desc"
-                value={riskForm.description}
-                onChange={e => setRiskForm(f => ({ ...f, description: e.target.value }))}
-                placeholder="Additional detail…"
-                rows={2}
-              />
-            </div>
-
-            <Separator />
-
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <Label>Likelihood</Label>
-                <Select value={riskForm.likelihood} onValueChange={v => setRiskForm(f => ({ ...f, likelihood: v as "low" | "medium" | "high" }))}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="low">Low</SelectItem>
-                    <SelectItem value="medium">Medium</SelectItem>
-                    <SelectItem value="high">High</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label>Impact</Label>
-                <Select value={riskForm.impact} onValueChange={v => setRiskForm(f => ({ ...f, impact: v as "low" | "medium" | "high" }))}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="low">Low</SelectItem>
-                    <SelectItem value="medium">Medium</SelectItem>
-                    <SelectItem value="high">High</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            {/* Live Score — updates in real time as dropdowns change */}
-            <div className={`flex items-center gap-3 rounded-lg px-3 py-2.5 border ${
-              liveRiskScore >= 6 ? "bg-red-50 border-red-200" :
-              liveRiskScore >= 3 ? "bg-amber-50 border-amber-200" :
-              "bg-green-50 border-green-200"
-            }`}>
-              <span className={`inline-flex items-center justify-center rounded-full w-9 h-9 text-base font-black ${
-                liveRiskScore >= 6 ? "bg-red-100 text-red-800" :
-                liveRiskScore >= 3 ? "bg-amber-100 text-amber-800" :
-                "bg-green-100 text-green-800"
-              }`}>
-                {liveRiskScore}
-              </span>
-              <div>
-                <p className={`text-sm font-semibold ${
-                  liveRiskScore >= 6 ? "text-red-800" :
-                  liveRiskScore >= 3 ? "text-amber-800" :
-                  "text-green-800"
-                }`}>
-                  {liveRiskScore >= 6 ? "High Risk" : liveRiskScore >= 3 ? "Medium Risk" : "Low Risk"}
-                </p>
-                <p className="text-xs text-muted-foreground">Score = Likelihood × Impact</p>
-              </div>
-            </div>
-
-            <Separator />
-
-            <div className="space-y-1.5">
-              <Label htmlFor="r-mitigation">Mitigation</Label>
-              <Textarea
-                id="r-mitigation"
-                value={riskForm.mitigation}
-                onChange={e => setRiskForm(f => ({ ...f, mitigation: e.target.value }))}
-                placeholder="How will this risk be mitigated?"
-                rows={2}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="r-owner">Owner</Label>
-              <Input
-                id="r-owner"
-                value={riskForm.owner}
-                onChange={e => setRiskForm(f => ({ ...f, owner: e.target.value }))}
-                placeholder="Risk owner name or role"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>Status</Label>
-              <Select value={riskForm.status} onValueChange={v => setRiskForm(f => ({ ...f, status: v as Assumption["status"] }))}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="open">Open</SelectItem>
-                  <SelectItem value="accepted">Accepted</SelectItem>
-                  <SelectItem value="resolved">Resolved</SelectItem>
-                  <SelectItem value="transferred">Transferred</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+        ) : (
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {(
+              [
+                ["open", "Open"],
+                ["high", "High"],
+                ["medium", "Medium"],
+                ["low", "Low"],
+                ["resolved", "Resolved"],
+                ["all", "All"],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setRiskFilter(val)}
+                className={`rounded-md border px-2.5 py-1 text-[11px] ${
+                  riskFilter === val
+                    ? "border-blue-500 bg-blue-900/20 text-blue-300"
+                    : "border-[#1E2D45] bg-[#111827] text-[#94A3B8]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
+        )}
+      </div>
 
-          <DialogFooter>
-            <Button variant="outline" onClick={handleCancelRisk} disabled={savingRisk}>Cancel</Button>
-            <Button onClick={handleSaveRisk} disabled={savingRisk} className="bg-sidebar text-white hover:bg-sidebar-accent">
-              {savingRisk ? "Saving…" : editingRiskId ? "Save Changes" : "Add Risk"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* List Content */}
+      {activeTab === "assumptions" ? (
+        <div className="space-y-3">
+          {filteredAssumptions.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#1E2D45] bg-[#111827] p-8 text-center text-xs text-[#94A3B8]">
+              No assumptions or clarifications match this filter.
+            </div>
+          ) : (
+            filteredAssumptions.map((item) => {
+              const effType = getEffectiveAssumptionType(item)
+              const expanded = Boolean(expandedIds[item.id])
 
-      {/* ── DELETE CONFIRMATION ────────────────────────────────────────────────── */}
-      <AlertDialog open={!!deleteId} onOpenChange={open => !open && setDeleteId(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete item?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will permanently delete this{" "}
-              {items.find(i => i.id === deleteId)?.type ?? "item"}. This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-red-600 hover:bg-red-700 text-white">
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl border border-[#1E2D45] bg-[#111827] p-4 shadow-sm"
+                >
+                  <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#94A3B8]">
+                          {effType}
+                        </span>
+                        <StatusBadge status={item.status} />
+                        {item.category && (
+                          <span className="rounded bg-[#1E2D45] px-2 py-0.5 text-[10px] text-[#94A3B8]">
+                            {item.category}
+                          </span>
+                        )}
+                        <ImpactBadges item={item} />
+                        {(item.source_requirement_ids || []).map((reqId) => (
+                          <span
+                            key={reqId}
+                            className="rounded border border-blue-500/30 bg-blue-900/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-300"
+                          >
+                            {reqId}
+                          </span>
+                        ))}
+                      </div>
+                      <h3 className="text-sm font-medium text-[#F1F5F9]">
+                        {item.title}
+                      </h3>
+                    </div>
 
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => startEditing(item)}
+                        className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-1 text-[11px] text-[#94A3B8] hover:text-[#F1F5F9]"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        Edit / Response
+                      </button>
+
+                      {item.status === "open" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmingId(item.id)
+                              setConfirmTitleDraft(
+                                item.customer_response
+                                  ? draftAssumptionFromResponse(
+                                      item.title,
+                                      item.customer_response
+                                    )
+                                  : item.title.replace(/^\[Clarification\]\s*/i, "")
+                              )
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-900/20 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-900/30"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Confirm as Assumption
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickStatus(item, "rejected")}
+                            className="rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-1 text-[11px] text-red-300 hover:bg-red-900/20"
+                          >
+                            Reject
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickStatus(item, "superseded")}
+                            className="rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-1 text-[11px] text-[#94A3B8] hover:bg-[#1E2D45]"
+                          >
+                            Superseded
+                          </button>
+                        </>
+                      )}
+
+                      {item.status !== "open" && (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickStatus(item, "open")}
+                          className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-1 text-[11px] text-[#94A3B8] hover:text-[#F1F5F9]"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Reopen
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand(item.id)}
+                        className="rounded border border-[#1E2D45] bg-[#0D1526] p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                        aria-label="Toggle details"
+                      >
+                        {expanded ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Explicit Confirm as Assumption Bar */}
+                  {confirmingId === item.id && (
+                    <div className="mt-3 space-y-2 rounded-lg border border-emerald-500/30 bg-emerald-900/10 p-3 text-xs">
+                      <p className="font-medium text-emerald-300">
+                        Confirm Authoritative Assumption Statement
+                      </p>
+                      <input
+                        type="text"
+                        value={confirmTitleDraft}
+                        onChange={(e) => setConfirmTitleDraft(e.target.value)}
+                        className="w-full rounded border border-[#1E2D45] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingId(null)}
+                          className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#111827] px-2.5 py-1 text-[11px] text-[#94A3B8]"
+                        >
+                          <X className="h-3 w-3" />
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmClarification(item)}
+                          disabled={saving}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
+                        >
+                          <Check className="h-3 w-3" />
+                          Confirm
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {expanded && (
+                    <div className="mt-3 space-y-2 border-t border-[#1E2D45] pt-3 text-xs text-[#94A3B8]">
+                      {item.description && (
+                        <p className="whitespace-pre-wrap">{item.description}</p>
+                      )}
+                      {item.customer_response && (
+                        <div className="rounded border border-[#1E2D45] bg-[#0D1526] p-2.5">
+                          <p className="flex items-center gap-1 font-medium text-[#F1F5F9]">
+                            <MessageSquare className="h-3 w-3 text-blue-400" />
+                            Customer Response
+                          </p>
+                          <p className="mt-1 whitespace-pre-wrap">
+                            {item.customer_response}
+                          </p>
+                        </div>
+                      )}
+                      {item.notes && <p>Notes: {item.notes}</p>}
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(item.id)}
+                          className="inline-flex items-center gap-1 text-[11px] text-red-400 hover:text-red-300"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filteredRisks.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#1E2D45] bg-[#111827] p-8 text-center text-xs text-[#94A3B8]">
+              No risks match this filter.
+            </div>
+          ) : (
+            filteredRisks.map((item) => {
+              const score =
+                item.risk_score ?? calcRiskScore(item.likelihood, item.impact)
+              const sev = getRiskSeverity(score, item.likelihood, item.impact)
+              const expanded = Boolean(expandedIds[item.id])
+              const sevBadge =
+                sev === "high"
+                  ? "border-red-800 bg-red-900/20 text-red-300"
+                  : sev === "medium"
+                  ? "border-amber-800/50 bg-amber-900/20 text-amber-300"
+                  : "border-emerald-500/30 bg-emerald-900/20 text-emerald-300"
+
+              const isResolved =
+                item.status === "resolved" || item.status === "closed"
+
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl border border-[#1E2D45] bg-[#111827] p-4 shadow-sm"
+                >
+                  <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${sevBadge}`}
+                        >
+                          {sev} (Score {score})
+                        </span>
+                        <StatusBadge status={item.status} />
+                        {item.category && (
+                          <span className="rounded bg-[#1E2D45] px-2 py-0.5 text-[10px] text-[#94A3B8]">
+                            {item.category}
+                          </span>
+                        )}
+                        {item.owner && (
+                          <span className="text-[11px] text-[#94A3B8]">
+                            Owner: <strong className="text-[#F1F5F9]">{item.owner}</strong>
+                          </span>
+                        )}
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] ${
+                            item.mitigation && item.mitigation.trim()
+                              ? "bg-emerald-900/20 text-emerald-300"
+                              : "bg-red-900/20 text-red-300"
+                          }`}
+                        >
+                          {item.mitigation && item.mitigation.trim()
+                            ? "Mitigated"
+                            : "No Mitigation"}
+                        </span>
+                        <ImpactBadges item={item} />
+                      </div>
+                      <h3 className="text-sm font-medium text-[#F1F5F9]">
+                        {item.title}
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#94A3B8]">
+                        <span>
+                          Likelihood: <strong className="capitalize">{item.likelihood}</strong> • Impact:{" "}
+                          <strong className="capitalize">{item.impact}</strong>
+                        </span>
+                        {(item.source_requirement_ids || []).map((reqId) => (
+                          <span
+                            key={reqId}
+                            className="rounded border border-blue-500/30 bg-blue-900/20 px-1.5 py-0.5 font-mono text-[10px] text-blue-300"
+                          >
+                            {reqId}
+                          </span>
+                        ))}
+                        {(item.related_wbs_ids || []).map((wId) => {
+                          const wbs = wbsById.get(wId)
+                          if (!wbs) return null
+                          return (
+                            <span
+                              key={wId}
+                              className="rounded border border-[#1E2D45] bg-[#0D1526] px-1.5 py-0.5 text-[10px] text-[#94A3B8]"
+                            >
+                              WBS: {wbs.component_name}
+                            </span>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => startEditing(item)}
+                        className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-1 text-[11px] text-[#94A3B8] hover:text-[#F1F5F9]"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        Edit
+                      </button>
+
+                      {!isResolved ? (
+                        <>
+                          {item.status !== "mitigating" && (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStatus(item, "mitigating")}
+                              className="rounded border border-purple-500/30 bg-purple-900/20 px-2 py-1 text-[11px] text-purple-300"
+                            >
+                              Mitigating
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleQuickStatus(item, "resolved")}
+                            className="rounded border border-emerald-500/30 bg-emerald-900/20 px-2 py-1 text-[11px] text-emerald-300"
+                          >
+                            Resolve
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickStatus(item, "open")}
+                          className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-1 text-[11px] text-[#94A3B8] hover:text-[#F1F5F9]"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Reopen
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand(item.id)}
+                        className="rounded border border-[#1E2D45] bg-[#0D1526] p-1 text-[#94A3B8] hover:text-[#F1F5F9]"
+                        aria-label="Toggle risk details"
+                      >
+                        {expanded ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {expanded && (
+                    <div className="mt-3 space-y-2 border-t border-[#1E2D45] pt-3 text-xs text-[#94A3B8]">
+                      {item.description && (
+                        <p className="whitespace-pre-wrap">{item.description}</p>
+                      )}
+                      {item.mitigation && (
+                        <div className="rounded border border-[#1E2D45] bg-[#0D1526] p-2.5">
+                          <p className="font-medium text-[#F1F5F9]">Mitigation Plan</p>
+                          <p className="mt-1 whitespace-pre-wrap">{item.mitigation}</p>
+                        </div>
+                      )}
+                      {item.notes && <p>Notes: {item.notes}</p>}
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(item.id)}
+                          className="inline-flex items-center gap-1 text-[11px] text-red-400 hover:text-red-300"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+      )}
     </div>
   )
 }

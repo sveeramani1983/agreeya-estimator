@@ -1,58 +1,43 @@
 "use client"
 
-import { useState } from "react"
+import React, { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { format } from "date-fns"
-import { History, Camera, RotateCcw, GitCompare, Clock } from "lucide-react"
+import {
+  History,
+  Camera,
+  RotateCcw,
+  GitCompare,
+  Eye,
+  Clock,
+  ShieldCheck,
+  AlertTriangle,
+  Check,
+  X,
+} from "lucide-react"
 import { toast } from "sonner"
-
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import { Label } from "@/components/ui/label"
-import { Badge } from "@/components/ui/badge"
-import { Card, CardContent, CardHeader } from "@/components/ui/card"
-import { Separator } from "@/components/ui/separator"
+import type { EstimateVersion } from "@/lib/types"
 import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet"
-
-import { EstimateVersion, WBSComponent } from "@/lib/types"
+  compareVersionSnapshots,
+  extractVersionBaselineSummary,
+  parseVersionSnapshot,
+  type NumericDelta,
+  type ParsedVersionSnapshot,
+  type VersionBaselineSummary,
+} from "@/lib/versions-history-helpers"
 import { createEstimateVersion, restoreEstimateVersion } from "@/lib/actions"
 
 interface VersionsWorkspaceProps {
   projectId: string
   initialVersions: EstimateVersion[]
-  currentTotals: { hours: number; sp: number; cost: number }
+  currentSnapshot: ParsedVersionSnapshot
+  currentSummary: VersionBaselineSummary
+  defaultCreator: string
 }
 
-interface SnapshotData {
-  wbsComponents?: WBSComponent[]
-}
-
-function formatCost(value: number | null): string {
-  if (value === null) return "—"
-  return `$${value.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
+function formatCost(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—"
+  return `$${Math.round(value).toLocaleString("en-US")}`
 }
 
 function formatDatetime(iso: string): string {
@@ -63,44 +48,88 @@ function formatDatetime(iso: string): string {
   }
 }
 
-function isAutoSave(label: string): boolean {
-  return label.startsWith("Auto-save")
+function formatDeltaValue(m: NumericDelta): string {
+  const fmt = (n: number) => {
+    if (m.unit === "currency") return `$${n.toLocaleString()}`
+    if (m.unit === "hours") return `${n.toLocaleString()} h`
+    if (m.unit === "percent") return `${n}%`
+    return `${n}`
+  }
+  const sign = m.delta > 0 ? "+" : ""
+  const deltaStr =
+    m.unit === "currency"
+      ? `${m.delta < 0 ? "-" : "+"}$${Math.abs(m.delta).toLocaleString()}`
+      : `${sign}${fmt(m.delta)}`
+  const pctStr =
+    m.percentChange !== null
+      ? ` (${m.percentChange > 0 ? "+" : ""}${m.percentChange}%)`
+      : ""
+  return `${fmt(m.from)} → ${fmt(m.to)} (${deltaStr}${pctStr})`
 }
 
 export function VersionsWorkspace({
   projectId,
   initialVersions,
-  currentTotals,
+  currentSnapshot,
+  currentSummary,
+  defaultCreator,
 }: VersionsWorkspaceProps) {
   const router = useRouter()
 
-  const [versions, setVersions] = useState<EstimateVersion[]>(initialVersions)
+  const [versions] = useState<EstimateVersion[]>(initialVersions)
 
+  // Save Version dialog state
   const [saveDialogOpen, setSaveDialogOpen] = useState(false)
   const [saveLabel, setSaveLabel] = useState("")
   const [saveNotes, setSaveNotes] = useState("")
   const [saving, setSaving] = useState(false)
 
+  // View (read-only) state
+  const [viewTarget, setViewTarget] = useState<EstimateVersion | null>(null)
+
+  // Compare state
+  const [compareOpen, setCompareOpen] = useState(false)
+  const [leftVersionId, setLeftVersionId] = useState<string>(
+    initialVersions[0]?.id || ""
+  )
+  const [rightTargetId, setRightTargetId] = useState<string>("__current__")
+
+  // Restore confirmation state
   const [restoreTarget, setRestoreTarget] = useState<EstimateVersion | null>(null)
   const [restoring, setRestoring] = useState(false)
 
-  const [compareTarget, setCompareTarget] = useState<EstimateVersion | null>(null)
+  const nextVersionNumber = useMemo(
+    () =>
+      versions.reduce((max, v) => Math.max(max, v.version_number), 0) + 1,
+    [versions]
+  )
+
+  const sortedVersions = useMemo(
+    () =>
+      [...versions].sort((a, b) => b.version_number - a.version_number),
+    [versions]
+  )
 
   const handleSaveVersion = async () => {
     if (!saveLabel.trim()) {
-      toast.error("Version label is required.")
+      toast.error("Version name is required.")
       return
     }
     setSaving(true)
     try {
-      await createEstimateVersion(projectId, saveLabel.trim(), saveNotes.trim() || null)
-      toast.success("Version saved successfully.")
+      await createEstimateVersion(
+        projectId,
+        saveLabel.trim(),
+        saveNotes.trim() || null,
+        defaultCreator
+      )
+      toast.success(`Saved v${nextVersionNumber} – ${saveLabel.trim()}`)
       setSaveDialogOpen(false)
       setSaveLabel("")
       setSaveNotes("")
       router.refresh()
     } catch {
-      toast.error("Failed to save version. Please try again.")
+      toast.error("Failed to save version.")
     } finally {
       setSaving(false)
     }
@@ -111,514 +140,515 @@ export function VersionsWorkspace({
     setRestoring(true)
     try {
       await restoreEstimateVersion(projectId, restoreTarget.id)
-      toast.success(`Restored to ${restoreTarget.version_label}.`)
+      toast.success(
+        `Restored v${restoreTarget.version_number} – ${restoreTarget.version_label}. An automatic recovery backup was saved.`
+      )
       setRestoreTarget(null)
-      router.push(`/projects/${projectId}/estimate`)
+      router.refresh()
     } catch {
-      toast.error("Failed to restore version. Please try again.")
+      toast.error("Failed to restore version. Current state and backup were preserved.")
+    } finally {
       setRestoring(false)
     }
   }
 
-  const compareSnapshot = compareTarget
-    ? (() => {
-        try {
-          return JSON.parse(compareTarget.snapshot) as SnapshotData
-        } catch {
-          return null
-        }
-      })()
-    : null
+  const comparison = useMemo(() => {
+    if (!compareOpen || !leftVersionId) return null
+    const leftVer = versions.find((v) => v.id === leftVersionId)
+    if (!leftVer) return null
+    const leftSnap = parseVersionSnapshot(leftVer.snapshot)
+    const rightSnap =
+      rightTargetId === "__current__"
+        ? currentSnapshot
+        : parseVersionSnapshot(
+            versions.find((v) => v.id === rightTargetId)?.snapshot || "{}"
+          )
+    return compareVersionSnapshots(leftSnap, rightSnap)
+  }, [compareOpen, leftVersionId, rightTargetId, versions, currentSnapshot])
 
-  const compareComponents: WBSComponent[] = compareSnapshot?.wbsComponents ?? []
-
-  const compareTotalHours = compareComponents.reduce((acc, c) => acc + (c.base_hours || 0), 0)
-  const compareTotalSP = compareComponents.reduce(
-    (acc, c) => acc + (c.complexity !== "spike" ? c.story_points || 0 : 0),
-    0
+  const viewedSnapshot = useMemo(
+    () => (viewTarget ? parseVersionSnapshot(viewTarget.snapshot) : null),
+    [viewTarget]
+  )
+  const viewedSummary = useMemo(
+    () => (viewTarget ? extractVersionBaselineSummary(viewTarget) : null),
+    [viewTarget]
   )
 
-  const categoriesMap = compareComponents.reduce<Record<string, WBSComponent[]>>((acc, c) => {
-    const cat = c.category || "Uncategorized"
-    if (!acc[cat]) acc[cat] = []
-    acc[cat].push(c)
-    return acc
-  }, {})
-
   return (
-    <div className="space-y-8 pb-20">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <History className="h-6 w-6 text-muted-foreground" />
-          <div>
-            <h2 className="text-2xl font-bold">Version History</h2>
-            <p className="text-sm text-muted-foreground mt-0.5">
-              {versions.length === 0
-                ? "No saved versions yet."
-                : `${versions.length} saved version${versions.length !== 1 ? "s" : ""}`}
-            </p>
+    <div className="space-y-6 pb-10">
+      {/* Header */}
+      <div className="flex flex-col gap-4 rounded-xl border border-[#1E2D45] bg-[#111827] p-6 shadow-sm md:flex-row md:items-center md:justify-between">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <History className="h-5 w-5 text-blue-400" />
+            <h1 className="text-lg font-semibold text-[#F1F5F9]">
+              Versions &amp; History
+            </h1>
           </div>
+          <p className="mt-1 text-xs text-[#94A3B8]">
+            Immutable response baselines across Scope, Estimate, Resources, Commercials, Schedule, Risks &amp; Assumptions, Proposal, and Review state.
+          </p>
         </div>
-        <Button
-          onClick={() => setSaveDialogOpen(true)}
-          className="gap-2 bg-sidebar text-white hover:bg-sidebar-accent"
-        >
-          <Camera className="h-4 w-4" />
-          Save Current Version
-        </Button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {versions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setLeftVersionId(sortedVersions[0]?.id || "")
+                setRightTargetId("__current__")
+                setCompareOpen((v) => !v)
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E2D45] bg-[#0D1526] px-3.5 py-2 text-xs font-medium text-[#F1F5F9] hover:bg-[#1E2D45]"
+            >
+              <GitCompare className="h-3.5 w-3.5 text-blue-400" />
+              Compare
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSaveDialogOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700"
+          >
+            <Camera className="h-3.5 w-3.5" />
+            Save Version
+          </button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-4">
-          {versions.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-24 rounded-xl border border-dashed border-[#1E2D45] bg-[#0D1526]/30 text-center space-y-4">
-              <div className="flex items-center justify-center h-16 w-16 rounded-full bg-[#1E2D45]">
-                <History className="h-8 w-8 text-[#94A3B8]" />
-              </div>
-              <div className="space-y-1">
-                <p className="text-base font-semibold text-foreground">No versions saved yet</p>
-                <p className="text-sm text-muted-foreground max-w-xs">
-                  Save snapshots of your estimate to track changes over time and restore previous
-                  states at any point.
-                </p>
-              </div>
-              <Button
-                variant="outline"
-                onClick={() => setSaveDialogOpen(true)}
-                className="gap-2 mt-2"
-              >
-                <Camera className="h-4 w-4" />
-                Save First Version
-              </Button>
+      {/* Save Version Dialog */}
+      {saveDialogOpen && (
+        <div className="space-y-4 rounded-xl border border-blue-500/40 bg-blue-900/10 p-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[#F1F5F9]">
+              Save Version (v{nextVersionNumber})
+            </h2>
+            <button
+              type="button"
+              onClick={() => setSaveDialogOpen(false)}
+              className="text-xs text-[#94A3B8] hover:text-[#F1F5F9]"
+            >
+              Cancel
+            </button>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <div>
+              <label className="block text-[11px] font-medium text-[#94A3B8]">
+                Version Name *
+              </label>
+              <input
+                type="text"
+                value={saveLabel}
+                onChange={(e) => setSaveLabel(e.target.value)}
+                placeholder="e.g., Commercial review with 25% margin"
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
+              />
             </div>
-          ) : (
-            <div className="relative space-y-0">
-              <div className="absolute left-[19px] top-6 bottom-6 w-px bg-border" aria-hidden />
-              {versions.map((version, index) => {
-                const auto = isAutoSave(version.version_label)
-                return (
-                  <div key={version.id} className="relative flex gap-4 pb-4">
-                    <div
-                      className={`relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 ${
-                        auto
-                          ? "bg-[#1E2D45] border-[#2D3F5A]"
-                          : "bg-[#111827] border-primary shadow-sm"
-                      }`}
-                    >
-                      {auto ? (
-                        <Clock className="h-4 w-4 text-muted-foreground" />
-                      ) : (
-                        <Camera className="h-4 w-4 text-sidebar" />
+            <div>
+              <label className="block text-[11px] font-medium text-[#94A3B8]">
+                Description / Note (optional)
+              </label>
+              <input
+                type="text"
+                value={saveNotes}
+                onChange={(e) => setSaveNotes(e.target.value)}
+                placeholder="Context for this baseline..."
+                className="mt-1 w-full rounded-md border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#F1F5F9]"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#1E2D45] bg-[#111827] p-3 text-xs">
+            <p className="font-medium text-[#94A3B8]">Current Baseline Summary</p>
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+              <div>
+                <span className="text-[#94A3B8]">Final Hours:</span>{" "}
+                <strong className="text-[#F1F5F9]">
+                  {Math.round(currentSummary.finalHours)}h
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#94A3B8]">Quoted Price:</span>{" "}
+                <strong className="text-emerald-300">
+                  {formatCost(currentSummary.quotedPrice)}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#94A3B8]">Margin:</span>{" "}
+                <strong className="text-[#F1F5F9]">
+                  {currentSummary.marginPercent}%
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#94A3B8]">Duration:</span>{" "}
+                <strong className="text-[#F1F5F9]">
+                  {currentSummary.durationLabel}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#94A3B8]">Team Size:</span>{" "}
+                <strong className="text-[#F1F5F9]">
+                  {currentSummary.teamSize}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#94A3B8]">Open High Risks:</span>{" "}
+                <strong className="text-red-300">
+                  {currentSummary.openHighRisks}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#94A3B8]">Proposal:</span>{" "}
+                <strong className="text-[#F1F5F9]">
+                  {currentSummary.proposalGeneratedCount}/13
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setSaveDialogOpen(false)}
+              className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-xs text-[#94A3B8]"
+            >
+              <X className="h-3 w-3" />
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveVersion}
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+              Save Version
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Deterministic Compare Panel */}
+      {compareOpen && versions.length > 0 && (
+        <div className="space-y-4 rounded-xl border border-[#1E2D45] bg-[#111827] p-6 shadow-sm">
+          <div className="flex flex-col gap-3 border-b border-[#1E2D45] pb-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F1F5F9]">
+                Compare Versions (Deterministic Diff)
+              </h2>
+              {comparison && (
+                <p className="mt-0.5 text-xs text-blue-300">
+                  {comparison.totalMaterialChanges} material{" "}
+                  {comparison.totalMaterialChanges === 1 ? "change" : "changes"} detected
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={leftVersionId}
+                onChange={(e) => setLeftVersionId(e.target.value)}
+                className="rounded-md border border-[#1E2D45] bg-[#0D1526] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+              >
+                {sortedVersions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    v{v.version_number} – {v.version_label}
+                  </option>
+                ))}
+              </select>
+              <span className="text-[#94A3B8]">vs.</span>
+              <select
+                value={rightTargetId}
+                onChange={(e) => setRightTargetId(e.target.value)}
+                className="rounded-md border border-[#1E2D45] bg-[#0D1526] px-2.5 py-1.5 text-xs text-[#F1F5F9]"
+              >
+                <option value="__current__">Current Working State</option>
+                {sortedVersions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    v{v.version_number} – {v.version_label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setCompareOpen(false)}
+                className="rounded border border-[#1E2D45] bg-[#0D1526] px-2.5 py-1.5 text-[#94A3B8] hover:text-[#F1F5F9]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+
+          {comparison && (
+            <div className="grid gap-3 md:grid-cols-2">
+              {comparison.groups.map((grp) => (
+                <div
+                  key={grp.group}
+                  className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-4 text-xs"
+                >
+                  <div className="flex items-center justify-between border-b border-[#1E2D45] pb-2">
+                    <span className="font-semibold text-[#F1F5F9]">
+                      {grp.group}
+                    </span>
+                    <span className="rounded bg-[#1E2D45] px-2 py-0.5 text-[10px] text-[#94A3B8]">
+                      {grp.changeCount} changes
+                    </span>
+                  </div>
+                  <div className="mt-2 space-y-1 text-[#94A3B8]">
+                    {grp.metrics
+                      .filter((m) => m.delta !== 0)
+                      .map((m) => (
+                        <p key={m.label}>
+                          <strong className="text-[#F1F5F9]">{m.label}:</strong>{" "}
+                          {formatDeltaValue(m)}
+                        </p>
+                      ))}
+                    {grp.textChanges.map((t, i) => (
+                      <p key={i}>• {t}</p>
+                    ))}
+                    {grp.changeCount === 0 && (
+                      <p className="italic opacity-70">No changes in this area</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Read-Only Version View */}
+      {viewTarget && viewedSnapshot && viewedSummary && (
+        <div className="space-y-4 rounded-xl border border-[#1E2D45] bg-[#111827] p-6 shadow-sm">
+          <div className="flex items-center justify-between border-b border-[#1E2D45] pb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F1F5F9]">
+                Read-Only Snapshot: v{viewTarget.version_number} –{" "}
+                {viewTarget.version_label}
+              </h2>
+              <p className="text-[11px] text-[#94A3B8]">
+                Captured {formatDatetime(viewTarget.created_at)}
+                {viewTarget.created_by ? ` by ${viewTarget.created_by}` : ""}. Viewing does not alter current project state.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setViewTarget(null)}
+              className="rounded border border-[#1E2D45] bg-[#0D1526] px-2.5 py-1 text-xs text-[#94A3B8] hover:text-[#F1F5F9]"
+            >
+              Close View
+            </button>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+            <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3">
+              <p className="text-[#94A3B8]">Scope / WBS</p>
+              <p className="mt-1 font-semibold text-[#F1F5F9]">
+                {viewedSummary.wbsCount} components • {Math.round(viewedSummary.baseHours)}h base / {Math.round(viewedSummary.finalHours)}h final
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3">
+              <p className="text-[#94A3B8]">Resources &amp; Schedule</p>
+              <p className="mt-1 font-semibold text-[#F1F5F9]">
+                {viewedSummary.teamSize} roles • {viewedSummary.durationLabel} • {viewedSummary.schedulePhaseCount} phases
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3">
+              <p className="text-[#94A3B8]">Commercials</p>
+              <p className="mt-1 font-semibold text-emerald-300">
+                {formatCost(viewedSummary.quotedPrice)} ({viewedSummary.marginPercent}% margin)
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-3">
+              <p className="text-[#94A3B8]">Governance &amp; Proposal</p>
+              <p className="mt-1 font-semibold text-[#F1F5F9]">
+                {viewedSummary.openHighRisks} high risks • {viewedSummary.proposalGeneratedCount}/13 proposal • {viewedSummary.approvalState || viewedSummary.readinessState}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Restore Confirmation Modal */}
+      {restoreTarget && (
+        <div className="space-y-3 rounded-xl border border-amber-800/50 bg-amber-900/20 p-5 text-xs text-amber-300">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="space-y-1.5">
+              <p className="text-sm font-semibold">
+                Restore v{restoreTarget.version_number} – {restoreTarget.version_label}?
+              </p>
+              <p>
+                This will replace the CURRENT WORKING STATE for WBS &amp; estimate, Overheads, Resources &amp; loading, Commercials &amp; milestones, High-Level Schedule, Risks &amp; Assumptions, Proposal sections, and current Review Notes.
+              </p>
+              <p className="font-medium text-[#F1F5F9]">
+                An automatic recovery backup (“Auto-backup before restoring v{restoreTarget.version_number}”) will be created first. Historical versions, AI usage telemetry, and approval-history events will NOT be deleted.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRestoreTarget(null)}
+              disabled={restoring}
+              className="rounded border border-[#1E2D45] bg-[#111827] px-3 py-1.5 text-[#F1F5F9]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleRestoreConfirm}
+              disabled={restoring}
+              className="rounded bg-amber-600 px-3.5 py-1.5 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              {restoring ? "Restoring..." : "Confirm Restore"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Chronological Version List */}
+      {sortedVersions.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[#1E2D45] bg-[#111827] p-10 text-center">
+          <History className="mx-auto h-8 w-8 text-[#94A3B8]" />
+          <p className="mt-2 text-sm font-medium text-[#F1F5F9]">
+            No saved versions yet
+          </p>
+          <p className="mt-1 text-xs text-[#94A3B8]">
+            Click Save Version to capture an immutable baseline of your current estimate, schedule, governance, and proposal.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {sortedVersions.map((ver) => {
+            const sum = extractVersionBaselineSummary(ver)
+            return (
+              <div
+                key={ver.id}
+                className="rounded-xl border border-[#1E2D45] bg-[#111827] p-4 shadow-sm"
+              >
+                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-blue-900/20 px-2 py-0.5 font-mono text-xs font-semibold text-blue-300">
+                        v{ver.version_number}
+                      </span>
+                      <h3 className="text-sm font-semibold text-[#F1F5F9]">
+                        {ver.version_label}
+                      </h3>
+                      <span className="rounded border border-[#1E2D45] bg-[#0D1526] px-2 py-0.5 text-[10px] capitalize text-[#94A3B8]">
+                        {sum.projectStatus}
+                      </span>
+                      {sum.approvalState === "approved" && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-900/20 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                          <ShieldCheck className="h-3 w-3" />
+                          Approved
+                          {sum.approvedBy ? ` by ${sum.approvedBy}` : ""}
+                        </span>
                       )}
                     </div>
 
-                    <Card
-                      className={`flex-1 shadow-sm transition-all ${
-                        auto
-                          ? "bg-[#0D1526]/50 border-[#1E2D45]"
-                          : "bg-[#111827] border-border hover:shadow-md"
-                      }`}
-                    >
-                      <CardHeader className="pb-3 pt-4 px-5">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <Badge
-                              variant={auto ? "secondary" : "default"}
-                              className={
-                                auto
-                                  ? "bg-[#1E2D45] text-[#94A3B8] hover:bg-[#1E2D45]"
-                                  : "bg-blue-900/30 text-blue-300 hover:bg-blue-900/30 border-blue-800/50"
-                              }
-                            >
-                              v{version.version_number}
-                            </Badge>
-                            <span
-                              className={`font-semibold text-sm ${
-                                auto ? "text-muted-foreground" : "text-foreground"
-                              }`}
-                            >
-                              {version.version_label}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="gap-1.5 h-7 text-xs"
-                              onClick={() => setCompareTarget(version)}
-                            >
-                              <GitCompare className="h-3 w-3" />
-                              Compare
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="gap-1.5 h-7 text-xs text-red-400 border-red-900/50 hover:bg-red-900/20 hover:text-red-300"
-                              onClick={() => setRestoreTarget(version)}
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              Restore
-                            </Button>
-                          </div>
-                        </div>
-                        <p className={`text-xs mt-1 text-muted-foreground`}>
-                          {formatDatetime(version.created_at)}
-                        </p>
-                      </CardHeader>
-                      <CardContent className="px-5 pb-4 space-y-3">
-                        <div className="flex items-center gap-6">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs text-muted-foreground">Hours</span>
-                            <span className={`text-sm font-semibold tabular-nums ${auto ? "text-muted-foreground" : ""}`}>
-                              {version.total_hours !== null ? version.total_hours.toLocaleString("en-US") : "—"}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs text-muted-foreground">SP</span>
-                            <span className={`text-sm font-semibold tabular-nums ${auto ? "text-muted-foreground" : ""}`}>
-                              {version.total_sp !== null ? version.total_sp.toLocaleString("en-US") : "—"}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs text-muted-foreground">Cost</span>
-                            <span className={`text-sm font-semibold tabular-nums ${auto ? "text-muted-foreground" : "text-sidebar"}`}>
-                              {formatCost(version.total_cost)}
-                            </span>
-                          </div>
-                        </div>
-                        {version.notes && (
-                          <p className="text-xs text-muted-foreground italic leading-relaxed">
-                            {version.notes}
-                          </p>
-                        )}
-                      </CardContent>
-                    </Card>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#94A3B8]">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3 w-3" />
+                        {formatDatetime(ver.created_at)}
+                      </span>
+                      {ver.created_by && <span>By: {ver.created_by}</span>}
+                      {sum.approvedAt && sum.approvalState === "approved" && (
+                        <span>
+                          Approved at: {formatDatetime(sum.approvedAt)}
+                        </span>
+                      )}
+                    </div>
 
-        <div className="space-y-4">
-          <Card className="border-t-4 border-t-sidebar shadow-sm">
-            <CardHeader className="pb-2 pt-4 px-5">
-              <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                Current State
-              </p>
-            </CardHeader>
-            <CardContent className="px-5 pb-5 space-y-4">
-              <div className="space-y-3">
-                <div className="flex justify-between items-center text-sm">
-                  <span className="text-muted-foreground">Total Hours</span>
-                  <span className="font-semibold tabular-nums">
-                    {currentTotals.hours.toLocaleString("en-US")}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center text-sm">
-                  <span className="text-muted-foreground">Story Points</span>
-                  <span className="font-semibold tabular-nums">
-                    {currentTotals.sp.toLocaleString("en-US")}
-                  </span>
-                </div>
-                <Separator className="opacity-50" />
-                <div className="flex justify-between items-center text-sm">
-                  <span className="text-muted-foreground">Total Cost</span>
-                  <span className="font-bold tabular-nums text-sidebar text-base">
-                    {formatCost(currentTotals.cost)}
-                  </span>
-                </div>
-              </div>
-              <Button
-                className="w-full gap-2 bg-sidebar text-white hover:bg-sidebar-accent"
-                onClick={() => setSaveDialogOpen(true)}
-              >
-                <Camera className="h-4 w-4" />
-                Save Snapshot
-              </Button>
-            </CardContent>
-          </Card>
+                    {ver.notes && (
+                      <p className="text-xs text-[#94A3B8]">{ver.notes}</p>
+                    )}
 
-          <Card className="bg-amber-50/60 border-amber-200">
-            <CardContent className="px-5 py-4">
-              <p className="text-xs font-semibold text-amber-800 mb-1">About version history</p>
-              <p className="text-xs text-amber-700 leading-relaxed">
-                Restoring a version replaces the current estimate. Your current state is
-                auto-saved as a backup before any restore.
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-
-      <Dialog
-        open={saveDialogOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            setSaveLabel("")
-            setSaveNotes("")
-          }
-          setSaveDialogOpen(open)
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Camera className="h-5 w-5 text-sidebar" />
-              Save Current Version
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-2">
-              <Label htmlFor="version-label">
-                Version Label <span className="text-red-500">*</span>
-              </Label>
-              <Input
-                id="version-label"
-                placeholder="e.g. v1 — Initial Scope"
-                value={saveLabel}
-                onChange={(e) => setSaveLabel(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !saving) handleSaveVersion()
-                }}
-                autoFocus
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="version-notes">Notes (optional)</Label>
-              <Textarea
-                id="version-notes"
-                placeholder="Describe what changed in this version..."
-                value={saveNotes}
-                onChange={(e) => setSaveNotes(e.target.value)}
-                rows={3}
-                className="resize-none"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setSaveLabel("")
-                setSaveNotes("")
-                setSaveDialogOpen(false)
-              }}
-              disabled={saving}
-            >
-              Cancel
-            </Button>
-            <Button
-              onClick={handleSaveVersion}
-              disabled={saving || !saveLabel.trim()}
-              className="gap-2 bg-sidebar text-white hover:bg-sidebar-accent"
-            >
-              <Camera className="h-4 w-4" />
-              {saving ? "Saving..." : "Save Version"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <AlertDialog
-        open={!!restoreTarget}
-        onOpenChange={(open) => {
-          if (!open && !restoring) setRestoreTarget(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Restore v{restoreTarget?.version_number}?
-            </AlertDialogTitle>
-            <AlertDialogDescription className="space-y-2 text-sm text-muted-foreground block">
-              <span className="block">
-                You are about to restore{" "}
-                <span className="font-semibold text-foreground">
-                  {restoreTarget?.version_label}
-                </span>{" "}
-                saved on{" "}
-                {restoreTarget ? formatDatetime(restoreTarget.created_at) : ""}.
-              </span>
-              <span className="block">
-                Restoring will replace your current estimate with this version&apos;s WBS
-                components, overhead config, resources, and commercials. Your current state
-                will be auto-saved first as a backup.
-              </span>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={restoring}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleRestoreConfirm}
-              disabled={restoring}
-              className="bg-red-600 hover:bg-red-700 text-white focus-visible:ring-red-600"
-            >
-              <RotateCcw className="h-4 w-4 mr-2" />
-              {restoring ? "Restoring..." : "Restore"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <Sheet open={!!compareTarget} onOpenChange={(open) => !open && setCompareTarget(null)}>
-        <SheetContent side="right" className="w-full sm:max-w-4xl sm:!max-w-4xl overflow-y-auto">
-          <SheetHeader className="pb-4 border-b">
-            <SheetTitle className="flex items-center gap-2 text-base">
-              <GitCompare className="h-5 w-5 text-sidebar" />
-              {compareTarget
-                ? `Compare v${compareTarget.version_number} — ${compareTarget.version_label}`
-                : "Compare"}
-            </SheetTitle>
-            {compareTarget && (
-              <p className="text-xs text-muted-foreground">
-                Snapshot saved {formatDatetime(compareTarget.created_at)}
-              </p>
-            )}
-          </SheetHeader>
-
-          {compareTarget && (
-            <div className="py-5 px-4 space-y-6">
-              <div className="grid grid-cols-3 gap-3">
-                <div className="rounded-lg border bg-[#0D1526] p-3 text-center">
-                  <p className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground mb-1">
-                    Hours
-                  </p>
-                  <p className="text-xl font-bold tabular-nums">
-                    {compareTarget.total_hours !== null
-                      ? compareTarget.total_hours.toLocaleString("en-US")
-                      : compareTotalHours.toLocaleString("en-US")}
-                  </p>
-                </div>
-                <div className="rounded-lg border bg-[#0D1526] p-3 text-center">
-                  <p className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground mb-1">
-                    Story Points
-                  </p>
-                  <p className="text-xl font-bold tabular-nums">
-                    {compareTarget.total_sp !== null
-                      ? compareTarget.total_sp.toLocaleString("en-US")
-                      : compareTotalSP.toLocaleString("en-US")}
-                  </p>
-                </div>
-                <div className="rounded-lg border bg-blue-50 border-blue-200 p-3 text-center">
-                  <p className="text-[10px] uppercase font-bold tracking-wider text-blue-600 mb-1">
-                    Total Cost
-                  </p>
-                  <p className="text-xl font-bold tabular-nums text-blue-700">
-                    {formatCost(compareTarget.total_cost)}
-                  </p>
-                </div>
-              </div>
-
-              <Separator />
-
-              <div className="space-y-1">
-                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  WBS Components ({compareComponents.length})
-                </p>
-              </div>
-
-              {compareComponents.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 text-center space-y-2">
-                  <History className="h-8 w-8 text-muted-foreground" />
-                  <p className="text-sm text-muted-foreground">No WBS components in this snapshot.</p>
-                </div>
-              ) : (
-                <div className="space-y-6">
-                  {Object.entries(categoriesMap).map(([category, components]) => {
-                    const catHours = components.reduce((a, c) => a + (c.base_hours || 0), 0)
-                    const catSP = components.reduce(
-                      (a, c) => a + (c.complexity !== "spike" ? c.story_points || 0 : 0),
-                      0
-                    )
-                    return (
-                      <div key={category} className="space-y-2">
-                        <div className="flex items-center justify-between">
-                          <p className="text-xs font-bold uppercase tracking-wide text-[#94A3B8]">
-                            {category}
-                          </p>
-                          <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                            <span>{catHours.toLocaleString("en-US")} hrs</span>
-                            <span>{catSP} SP</span>
-                          </div>
-                        </div>
-                        <div className="rounded-md border overflow-hidden">
-                          <table className="w-full text-sm">
-                            <thead>
-                              <tr className="bg-[#0D1526] border-b border-[#1E2D45]">
-                                <th className="text-left px-3 py-2 text-xs font-semibold text-muted-foreground">
-                                  Component
-                                </th>
-                                <th className="text-center px-3 py-2 text-xs font-semibold text-muted-foreground w-24">
-                                  Complexity
-                                </th>
-                                <th className="text-right px-3 py-2 text-xs font-semibold text-muted-foreground w-20">
-                                  Hours
-                                </th>
-                                <th className="text-right px-3 py-2 text-xs font-semibold text-muted-foreground w-16">
-                                  SP
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {components.map((comp) => (
-                                <tr key={comp.id} className="border-b border-[#1E2D45] last:border-0 hover:bg-[#162032]/50">
-                                  <td className="px-3 py-2 font-medium text-sm">
-                                    {comp.component_name}
-                                  </td>
-                                  <td className="px-3 py-2 text-center">
-                                    <ComplexityBadge complexity={comp.complexity} />
-                                  </td>
-                                  <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
-                                    {(comp.base_hours || 0).toLocaleString("en-US")}
-                                  </td>
-                                  <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
-                                    {comp.complexity !== "spike" ? comp.story_points || 0 : "—"}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )
-                  })}
-
-                  <Separator />
-
-                  <div className="rounded-md bg-[#0D1526] border border-[#1E2D45] p-3">
-                    <div className="flex items-center justify-between text-sm font-bold">
-                      <span>Total</span>
-                      <div className="flex items-center gap-6 tabular-nums">
-                        <span>{compareTotalHours.toLocaleString("en-US")} hrs</span>
-                        <span>{compareTotalSP} SP</span>
-                      </div>
+                    <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-[#94A3B8]">
+                      <span>
+                        Final Hours:{" "}
+                        <strong className="text-[#F1F5F9]">
+                          {Math.round(sum.finalHours)}h
+                        </strong>
+                      </span>
+                      <span>
+                        Quote:{" "}
+                        <strong className="text-emerald-300">
+                          {formatCost(sum.quotedPrice)}
+                        </strong>
+                      </span>
+                      <span>
+                        Margin:{" "}
+                        <strong className="text-[#F1F5F9]">
+                          {sum.marginPercent}%
+                        </strong>
+                      </span>
+                      <span>
+                        Duration:{" "}
+                        <strong className="text-[#F1F5F9]">
+                          {sum.durationLabel}
+                        </strong>
+                      </span>
+                      <span>
+                        Team:{" "}
+                        <strong className="text-[#F1F5F9]">
+                          {sum.teamSize} roles
+                        </strong>
+                      </span>
+                      <span>
+                        High Risks:{" "}
+                        <strong className="text-red-300">
+                          {sum.openHighRisks}
+                        </strong>
+                      </span>
+                      <span>
+                        Proposal:{" "}
+                        <strong className="text-[#F1F5F9]">
+                          {sum.proposalGeneratedCount}/13 ({sum.proposalReviewedCount} rev)
+                        </strong>
+                      </span>
                     </div>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
-        </SheetContent>
-      </Sheet>
-    </div>
-  )
-}
 
-function ComplexityBadge({ complexity }: { complexity: WBSComponent["complexity"] }) {
-  const map: Record<WBSComponent["complexity"], { label: string; className: string }> = {
-    simple: { label: "Simple", className: "bg-green-50 text-green-700 border-green-200" },
-    medium: { label: "Medium", className: "bg-yellow-50 text-yellow-700 border-yellow-200" },
-    complex: { label: "Complex", className: "bg-orange-50 text-orange-700 border-orange-200" },
-    very_complex: { label: "Very Complex", className: "bg-red-50 text-red-700 border-red-200" },
-    spike: { label: "Spike", className: "bg-purple-50 text-purple-700 border-purple-200" },
-  }
-  const { label, className } = map[complexity] ?? { label: complexity, className: "" }
-  return (
-    <span
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${className}`}
-    >
-      {label}
-    </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setViewTarget(ver)}
+                      className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#0D1526] px-2.5 py-1.5 text-xs text-[#F1F5F9] hover:bg-[#1E2D45]"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLeftVersionId(ver.id)
+                        setRightTargetId("__current__")
+                        setCompareOpen(true)
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#1E2D45] bg-[#0D1526] px-2.5 py-1.5 text-xs text-[#F1F5F9] hover:bg-[#1E2D45]"
+                    >
+                      <GitCompare className="h-3.5 w-3.5" />
+                      Compare
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRestoreTarget(ver)}
+                      className="inline-flex items-center gap-1 rounded border border-amber-800/50 bg-amber-900/20 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-900/30"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Restore
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
   )
 }

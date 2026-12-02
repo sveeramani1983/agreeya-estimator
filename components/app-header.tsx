@@ -1,10 +1,10 @@
 "use client"
 
+import Link from "next/link"
 import { CheckCircle2, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Separator } from "@/components/ui/separator"
-import { NewProjectModal } from "@/components/new-project-modal"
 import { SignInButton, Show, UserButton } from "@clerk/nextjs"
 import { useSaveStatus } from "@/components/save-status-context"
 import { ThemeToggle } from "@/components/theme-toggle"
@@ -17,14 +17,14 @@ export function AppHeader() {
       <div className="flex items-center gap-4">
         <SidebarTrigger className="-ml-1" />
         <Separator orientation="vertical" className="mr-2 h-4" />
-        <h1 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2.5">
+        <Link href="/estimator" className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2.5 hover:opacity-90 transition-opacity">
           <span className="bg-gradient-to-r from-primary to-blue-600 bg-clip-text text-transparent">
             Skynet 1.0
           </span>
           <span className="text-xs font-semibold bg-amber-500 text-white rounded-full px-2 py-0.5">
             β Beta
           </span>
-        </h1>
+        </Link>
       </div>
       <div className="flex items-center gap-4">
         {saving && (
@@ -46,7 +46,6 @@ export function AppHeader() {
           </SignInButton>
         </Show>
         <Show when="signed-in">
-          <NewProjectModal />
           <UserButton />
         </Show>
       </div>

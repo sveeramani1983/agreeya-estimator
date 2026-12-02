@@ -1,12 +1,21 @@
 import { getDb } from "@/lib/db"
-import { callNvidiaWithRetry, extractCleanJson, classifyNvidiaError, sanitizeAiError } from "@/lib/ai-provider"
+import {
+  callNvidiaWithRetryMetadata,
+  extractCleanJson,
+  classifyNvidiaError,
+  sanitizeAiError,
+  NVIDIA_MODEL_ID,
+  NvidiaRetryFailureError,
+} from "@/lib/ai-provider"
 import {
   getFinalEstimatedHours,
   getLaborCosts,
   getAdditionalCosts,
   getCommercialsConfig,
   getBillingMilestones,
+  recordAiUsageEvent,
 } from "@/lib/actions"
+import type { AiWorkflowName } from "@/lib/ai-analytics-helpers"
 import { getClientIntelligence } from "@/lib/intelligence"
 import { RateCardItem, TriggerType } from "@/lib/types"
 import {
@@ -124,6 +133,83 @@ function toBoolean(val: unknown, fallback: boolean): boolean {
   if (val === 1 || val === "true" || val === "1") return true
   if (val === 0 || val === "false" || val === "0") return false
   return fallback
+}
+
+async function recordCachedTabHit(projectId: string, workflow: AiWorkflowName) {
+  await recordAiUsageEvent({
+    projectId,
+    workflow,
+    operation: "cached_response",
+    provider: "nvidia-nim",
+    model: NVIDIA_MODEL_ID,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    usageSource: "unavailable",
+    elapsedMs: 0,
+    attempts: 0,
+    result: "success",
+    cached: true,
+    regenerated: false,
+  })
+}
+
+async function invokeTrackedTabAi(
+  projectId: string,
+  workflow: AiWorkflowName,
+  regenerate: boolean,
+  prompt: string,
+  options?: {
+    systemPrompt?: string
+    timeoutMs?: number
+    maxTokens?: number
+    temperature?: number
+  }
+): Promise<string> {
+  const startedAt = Date.now()
+  try {
+    const res = await callNvidiaWithRetryMetadata(prompt, options)
+    await recordAiUsageEvent({
+      projectId,
+      workflow,
+      operation: regenerate ? "regenerate" : "generate",
+      provider: res.provider,
+      model: res.model,
+      inputTokens: res.usage.inputTokens,
+      outputTokens: res.usage.outputTokens,
+      totalTokens: res.usage.totalTokens,
+      usageSource: res.usageSource,
+      elapsedMs: res.elapsedMs,
+      attempts: res.attempts,
+      result: "success",
+      cached: false,
+      regenerated: regenerate,
+    })
+    return res.text
+  } catch (err: unknown) {
+    const safe = sanitizeAiError(err)
+    const attempts = err instanceof NvidiaRetryFailureError ? err.attempts : 1
+    const elapsedMs =
+      err instanceof NvidiaRetryFailureError ? err.elapsedMs : Date.now() - startedAt
+    await recordAiUsageEvent({
+      projectId,
+      workflow,
+      operation: regenerate ? "regenerate" : "generate",
+      provider: "nvidia-nim",
+      model: NVIDIA_MODEL_ID,
+      inputTokens: null,
+      outputTokens: null,
+      totalTokens: null,
+      usageSource: "unavailable",
+      elapsedMs,
+      attempts,
+      result: "error",
+      errorCategory: safe.category,
+      cached: false,
+      regenerated: regenerate,
+    })
+    throw err
+  }
 }
 
 export async function POST(
@@ -265,6 +351,7 @@ export async function POST(
           try {
             const parsed = JSON.parse(cached.recommendation_json)
             console.log(`[AI Copilot] Cache hit for project ${projectId} tab overhead`)
+            await recordCachedTabHit(projectId, "overhead_recommendation")
             return Response.json({
               status: "ready",
               cached: true,
@@ -355,11 +442,17 @@ Output ONLY valid JSON matching this schema:
 
       console.log(`[AI Copilot] Requesting overhead recommendations from NVIDIA NIM for project ${projectId}...`)
 
-      const rawResponse = await callNvidiaWithRetry(prompt, {
-        systemPrompt:
-          "You are an expert software estimation engineer. Output ONLY a valid JSON object matching the requested schema.",
-        temperature: 0.2,
-      })
+      const rawResponse = await invokeTrackedTabAi(
+        projectId,
+        "overhead_recommendation",
+        regenerate,
+        prompt,
+        {
+          systemPrompt:
+            "You are an expert software estimation engineer. Output ONLY a valid JSON object matching the requested schema.",
+          temperature: 0.2,
+        }
+      )
 
       const cleanJson = extractCleanJson(rawResponse)
       const rawParsed = JSON.parse(cleanJson)
@@ -486,6 +579,7 @@ Output ONLY valid JSON matching this schema:
           try {
             const parsed = JSON.parse(cached.recommendation_json)
             console.log(`[AI Copilot] Cache hit for project ${projectId} tab duration`)
+            await recordCachedTabHit(projectId, "duration_recommendation")
             return Response.json({
               status: "ready",
               cached: true,
@@ -551,12 +645,18 @@ Output ONLY valid JSON matching this structure:
 
       console.log(`[AI Copilot] Requesting duration recommendation from NVIDIA NIM for project ${projectId}...`)
 
-      const rawResponse = await callNvidiaWithRetry(prompt, {
-        systemPrompt:
-          "You are an expert software delivery planner. Output ONLY a valid JSON object matching the requested schema.",
-        temperature: 0.2,
-        maxTokens: 1024,
-      })
+      const rawResponse = await invokeTrackedTabAi(
+        projectId,
+        "duration_recommendation",
+        regenerate,
+        prompt,
+        {
+          systemPrompt:
+            "You are an expert software delivery planner. Output ONLY a valid JSON object matching the requested schema.",
+          temperature: 0.2,
+          maxTokens: 1024,
+        }
+      )
 
       const cleanJson = extractCleanJson(rawResponse)
       const rawParsed = JSON.parse(cleanJson)
@@ -766,6 +866,7 @@ Output ONLY valid JSON matching this structure:
           try {
             const parsed = JSON.parse(cached.recommendation_json)
             console.log(`[AI Copilot] Cache hit for project ${projectId} tab resources`)
+            await recordCachedTabHit(projectId, "resource_recommendation")
             return Response.json({
               status: "ready",
               cached: true,
@@ -867,12 +968,18 @@ Output ONLY valid JSON matching this structure:
 
       console.log(`[AI Copilot] Requesting staffing plan recommendations from NVIDIA NIM for project ${projectId}...`)
 
-      const rawResponse = await callNvidiaWithRetry(prompt, {
-        systemPrompt:
-          "You are an expert software delivery staffing consultant. Output ONLY a valid JSON object matching the requested schema.",
-        temperature: 0.2,
-        maxTokens: 4096,
-      })
+      const rawResponse = await invokeTrackedTabAi(
+        projectId,
+        "resource_recommendation",
+        regenerate,
+        prompt,
+        {
+          systemPrompt:
+            "You are an expert software delivery staffing consultant. Output ONLY a valid JSON object matching the requested schema.",
+          temperature: 0.2,
+          maxTokens: 4096,
+        }
+      )
 
       const cleanJson = extractCleanJson(rawResponse)
       const rawParsed = JSON.parse(cleanJson)
@@ -1186,6 +1293,7 @@ Output ONLY valid JSON matching this structure:
           try {
             const parsed = JSON.parse(cached.recommendation_json)
             console.log(`[AI Copilot] Cache hit for project ${projectId} tab commercials`)
+            await recordCachedTabHit(projectId, "commercials_recommendation")
             return Response.json({
               status: "ready",
               cached: true,
@@ -1304,12 +1412,18 @@ Output ONLY valid JSON matching this structure:
 
       console.log(`[AI Copilot] Requesting commercials recommendations from NVIDIA NIM for project ${projectId}...`)
 
-      const rawResponse = await callNvidiaWithRetry(prompt, {
-        systemPrompt:
-          "You are an expert commercial director and pricing consultant. Output ONLY a valid JSON object matching the requested schema.",
-        temperature: 0.2,
-        maxTokens: 4096,
-      })
+      const rawResponse = await invokeTrackedTabAi(
+        projectId,
+        "commercials_recommendation",
+        regenerate,
+        prompt,
+        {
+          systemPrompt:
+            "You are an expert commercial director and pricing consultant. Output ONLY a valid JSON object matching the requested schema.",
+          temperature: 0.2,
+          maxTokens: 4096,
+        }
+      )
 
       const cleanJson = extractCleanJson(rawResponse)
       const rawParsed = JSON.parse(cleanJson)
@@ -1505,16 +1619,29 @@ Output ONLY valid JSON matching this structure:
       }))
 
       const assumptionsRisks = db
-        .prepare("SELECT type, title, description, impact FROM assumptions WHERE project_id = ?")
+        .prepare("SELECT type, title, description, impact, status, risk_score, schedule_impact FROM assumptions WHERE project_id = ?")
         .all(projectId) as Array<{
         type: string
         title: string
         description: string | null
         impact: string | null
+        status: string | null
+        risk_score: number | null
+        schedule_impact: string | null
       }>
 
-      const risks = assumptionsRisks.filter((a) => (a.type || "").toLowerCase() === "risk")
-      const assumptions = assumptionsRisks.filter((a) => (a.type || "").toLowerCase() !== "risk")
+      const risks = assumptionsRisks.filter(
+        (a) =>
+          (a.type || "").toLowerCase() === "risk" &&
+          a.status !== "resolved" &&
+          a.status !== "closed"
+      )
+      const assumptions = assumptionsRisks.filter(
+        (a) =>
+          (a.type || "").toLowerCase() !== "risk" &&
+          a.status !== "rejected" &&
+          a.status !== "superseded"
+      )
 
       const milestones = await getBillingMilestones(projectId)
       const milestoneTitles = milestones.map((m) => `${m.title} (${m.percentage}%)`).sort()
@@ -1539,6 +1666,7 @@ Output ONLY valid JSON matching this structure:
       if (!regenerate && cachedRow && cachedRow.context_hash === contextHash) {
         try {
           const parsedCached = JSON.parse(cachedRow.recommendation_json) as ScheduleRecommendationData
+          await recordCachedTabHit(projectId, "schedule_recommendation")
           return Response.json({
             status: "ready",
             cached: true,
@@ -1628,12 +1756,18 @@ Return ONLY valid JSON matching this schema:
   ]
 }`
 
-      const aiResponse = await callNvidiaWithRetry(schedulePrompt, {
-        systemPrompt:
-          "You are a Principal Delivery Architect. Output ONLY a valid JSON object matching the requested schema.",
-        temperature: 0.2,
-        maxTokens: 4096,
-      })
+      const aiResponse = await invokeTrackedTabAi(
+        projectId,
+        "schedule_recommendation",
+        regenerate,
+        schedulePrompt,
+        {
+          systemPrompt:
+            "You are a Principal Delivery Architect. Output ONLY a valid JSON object matching the requested schema.",
+          temperature: 0.2,
+          maxTokens: 4096,
+        }
+      )
 
       const cleanJson = extractCleanJson(aiResponse)
       const rawParsed = JSON.parse(cleanJson) as {

@@ -186,7 +186,74 @@ export function classifyNvidiaError(err: unknown): {
   }
 }
 
-export async function callNvidiaWithTimeout(
+export type UsageSource = "provider" | "estimated" | "unavailable"
+
+export interface NvidiaUsageMetadata {
+  inputTokens: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+}
+
+export interface NvidiaCallResult {
+  text: string
+  usage: NvidiaUsageMetadata
+  usageSource: UsageSource
+  provider: string
+  model: string
+  elapsedMs: number
+  attempts: number
+}
+
+export class NvidiaRetryFailureError extends Error {
+  attempts: number
+  elapsedMs: number
+  causeError: unknown
+
+  constructor(message: string, attempts: number, elapsedMs: number, causeError: unknown) {
+    super(message)
+    this.name = "NvidiaRetryFailureError"
+    this.attempts = attempts
+    this.elapsedMs = elapsedMs
+    this.causeError = causeError
+  }
+}
+
+export function extractProviderUsage(rawUsage: unknown): {
+  usage: NvidiaUsageMetadata
+  usageSource: UsageSource
+} {
+  if (!rawUsage || typeof rawUsage !== "object") {
+    return {
+      usage: { inputTokens: null, outputTokens: null, totalTokens: null },
+      usageSource: "unavailable",
+    }
+  }
+  const obj = rawUsage as Record<string, unknown>
+  const prompt = typeof obj.prompt_tokens === "number" && Number.isFinite(obj.prompt_tokens) && obj.prompt_tokens >= 0
+    ? Math.round(obj.prompt_tokens)
+    : null
+  const completion = typeof obj.completion_tokens === "number" && Number.isFinite(obj.completion_tokens) && obj.completion_tokens >= 0
+    ? Math.round(obj.completion_tokens)
+    : null
+  const rawTotal = typeof obj.total_tokens === "number" && Number.isFinite(obj.total_tokens) && obj.total_tokens >= 0
+    ? Math.round(obj.total_tokens)
+    : null
+  const total = rawTotal ?? (prompt !== null && completion !== null ? prompt + completion : null)
+
+  if (prompt === null && completion === null && total === null) {
+    return {
+      usage: { inputTokens: null, outputTokens: null, totalTokens: null },
+      usageSource: "unavailable",
+    }
+  }
+
+  return {
+    usage: { inputTokens: prompt, outputTokens: completion, totalTokens: total },
+    usageSource: "provider",
+  }
+}
+
+export async function callNvidiaWithTimeoutMetadata(
   apiKey: string,
   promptText: string,
   options?:
@@ -197,7 +264,8 @@ export async function callNvidiaWithTimeout(
         temperature?: number
       }
     | number
-): Promise<string> {
+): Promise<NvidiaCallResult> {
+  const startedAt = Date.now()
   const opts = typeof options === "number" ? { timeoutMs: options } : options
   const timeoutMs = opts?.timeoutMs ?? NVIDIA_TIMEOUT_MS
   const maxTokens = opts?.maxTokens ?? NVIDIA_MAX_TOKENS
@@ -251,6 +319,9 @@ export async function callNvidiaWithTimeout(
           thinking: false,
         },
         stream: true,
+        stream_options: {
+          include_usage: true,
+        },
       }),
       signal: controller.signal,
     })
@@ -287,7 +358,16 @@ export async function callNvidiaWithTimeout(
         const finishReason = data?.choices?.[0]?.finish_reason ?? "unknown"
         throw new Error(`NVIDIA NIM returned empty message content (finish_reason=${finishReason})`)
       }
-      return content
+      const { usage, usageSource } = extractProviderUsage(data?.usage)
+      return {
+        text: content,
+        usage,
+        usageSource,
+        provider: "nvidia-nim",
+        model: NVIDIA_MODEL_ID,
+        elapsedMs: Date.now() - startedAt,
+        attempts: 1,
+      }
     }
 
     const reader = response.body.getReader()
@@ -295,6 +375,7 @@ export async function callNvidiaWithTimeout(
     let buffer = ""
     let contentText = ""
     let finishReason = "unknown"
+    let rawUsage: unknown = null
 
     while (true) {
       const { done, value } = await reader.read()
@@ -312,6 +393,9 @@ export async function callNvidiaWithTimeout(
         if (!payload || payload === "[DONE]") continue
         try {
           const parsed = JSON.parse(payload)
+          if (parsed?.usage && typeof parsed.usage === "object") {
+            rawUsage = parsed.usage
+          }
           const choice = parsed?.choices?.[0]
           if (choice?.finish_reason) {
             finishReason = choice.finish_reason
@@ -330,7 +414,16 @@ export async function callNvidiaWithTimeout(
       throw new Error(`NVIDIA NIM stream completed with empty content (finish_reason=${finishReason})`)
     }
 
-    return contentText
+    const { usage, usageSource } = extractProviderUsage(rawUsage)
+    return {
+      text: contentText,
+      usage,
+      usageSource,
+      provider: "nvidia-nim",
+      model: NVIDIA_MODEL_ID,
+      elapsedMs: Date.now() - startedAt,
+      attempts: 1,
+    }
   })()
 
   try {
@@ -341,7 +434,23 @@ export async function callNvidiaWithTimeout(
   }
 }
 
-export async function callNvidiaWithRetry(
+export async function callNvidiaWithTimeout(
+  apiKey: string,
+  promptText: string,
+  options?:
+    | {
+        systemPrompt?: string
+        timeoutMs?: number
+        maxTokens?: number
+        temperature?: number
+      }
+    | number
+): Promise<string> {
+  const res = await callNvidiaWithTimeoutMetadata(apiKey, promptText, options)
+  return res.text
+}
+
+export async function callNvidiaWithRetryMetadata(
   promptText: string,
   options?: {
     systemPrompt?: string
@@ -351,23 +460,30 @@ export async function callNvidiaWithRetry(
     maxAttempts?: number
     retryBackoffMs?: number
   }
-): Promise<string> {
+): Promise<NvidiaCallResult> {
   const apiKey = process.env.NVIDIA_API_KEY?.trim()
   if (!apiKey) {
     throw new AiConfigError()
   }
 
+  const startedAt = Date.now()
   const maxAttempts = options?.maxAttempts ?? NVIDIA_MAX_ATTEMPTS
   const retryBackoffMs = options?.retryBackoffMs ?? NVIDIA_RETRY_BACKOFF_MS
 
   let lastError: unknown = null
+  let attemptsDone = 0
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    attemptsDone = attempt
     try {
       console.log(`[NVIDIA NIM] Attempt ${attempt}/${maxAttempts} starting...`)
-      const rawText = await callNvidiaWithTimeout(apiKey, promptText, options)
-      console.log(`[NVIDIA NIM] Attempt ${attempt} succeeded (${rawText.length} chars)`)
-      return rawText
+      const res = await callNvidiaWithTimeoutMetadata(apiKey, promptText, options)
+      console.log(`[NVIDIA NIM] Attempt ${attempt} succeeded (${res.text.length} chars)`)
+      return {
+        ...res,
+        elapsedMs: Date.now() - startedAt,
+        attempts: attempt,
+      }
     } catch (err: unknown) {
       lastError = err
       const classified = classifyNvidiaError(err)
@@ -385,7 +501,27 @@ export async function callNvidiaWithRetry(
   }
 
   const finalClassified = classifyNvidiaError(lastError)
-  throw new Error(`NVIDIA NIM call failed after ${maxAttempts} attempts: [${finalClassified.category}] ${finalClassified.message}`)
+  throw new NvidiaRetryFailureError(
+    `NVIDIA NIM call failed after ${attemptsDone} attempts: [${finalClassified.category}] ${finalClassified.message}`,
+    attemptsDone,
+    Date.now() - startedAt,
+    lastError
+  )
+}
+
+export async function callNvidiaWithRetry(
+  promptText: string,
+  options?: {
+    systemPrompt?: string
+    timeoutMs?: number
+    maxTokens?: number
+    temperature?: number
+    maxAttempts?: number
+    retryBackoffMs?: number
+  }
+): Promise<string> {
+  const res = await callNvidiaWithRetryMetadata(promptText, options)
+  return res.text
 }
 
 export function extractCleanJson(responseText: string): string {

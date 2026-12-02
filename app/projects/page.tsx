@@ -1,9 +1,8 @@
-import { getProjects, getProjectStats } from "@/lib/actions"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
-import { Folder, Activity, CheckCircle2, DollarSign, Plus } from "lucide-react"
+import { getProjects, getProjectStats, getReviewApprovalBundle } from "@/lib/actions"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Folder, Activity, CheckCircle2, DollarSign } from "lucide-react"
 import { ProjectsTable } from "@/components/projects-table"
 import { NewProjectModal } from "@/components/new-project-modal"
-import { Button } from "@/components/ui/button"
 
 export default async function ProjectsPage() {
   const [projects, stats] = await Promise.all([
@@ -11,28 +10,44 @@ export default async function ProjectsPage() {
     getProjectStats(),
   ])
 
+  const readinessEntries = await Promise.all(
+    projects.map(async (p) => {
+      try {
+        const bundle = await getReviewApprovalBundle(p.id)
+        if (!bundle) return [p.id, "Not Ready"] as const
+        const label = bundle.evaluation.approvalOutdated
+          ? "Approval Outdated"
+          : bundle.evaluation.state
+        return [p.id, label] as const
+      } catch {
+        return [p.id, "Not Ready"] as const
+      }
+    })
+  )
+  const readinessMap = Object.fromEntries(readinessEntries)
+
   const kpis = [
     { 
-      title: "Total Estimates", 
+      title: "Total Responses", 
       value: stats.totalProjects, 
       icon: Folder, 
       color: "text-blue-600" 
     },
     { 
-      title: "In-Flight Estimates", 
+      title: "Active Responses", 
       value: stats.activeEstimates, 
       icon: Activity, 
       color: "text-orange-600" 
     },
     { 
-      title: "Won Deals", 
+      title: "Won Pursuits", 
       value: stats.wonProjects, 
       icon: CheckCircle2, 
       color: "text-green-600" 
     },
     { 
-      title: "Pipeline Value", 
-      value: `$${stats.totalValue.toLocaleString()}`, 
+      title: "Active Pipeline Value", 
+      value: `$${Math.round(stats.totalValue).toLocaleString()}`, 
       icon: DollarSign, 
       color: "text-purple-600" 
     },
@@ -42,8 +57,8 @@ export default async function ProjectsPage() {
     <div className="space-y-8">
       <div className="flex items-center justify-between">
         <div className="space-y-1">
-          <h2 className="text-3xl font-black tracking-tight text-foreground">Estimates</h2>
-          <p className="text-muted-foreground">Manage your portfolio of estimates, bids, and proposals.</p>
+          <h2 className="text-3xl font-black tracking-tight text-foreground">Responses</h2>
+          <p className="text-muted-foreground">Manage RFP, bid, and proposal responses from requirements through approval.</p>
         </div>
         <NewProjectModal />
       </div>
@@ -65,7 +80,7 @@ export default async function ProjectsPage() {
       </div>
       
       {projects.length > 0 ? (
-        <ProjectsTable initialProjects={projects} />
+        <ProjectsTable initialProjects={projects} readinessMap={readinessMap} />
       ) : (
         <Card className="border-2 border-dashed border-[#1E2D45] shadow-none bg-[#111827]">
           <CardContent className="flex flex-col items-center justify-center min-h-[400px] text-center space-y-6">
@@ -73,9 +88,9 @@ export default async function ProjectsPage() {
               <Folder className="h-10 w-10 text-[#94A3B8]" />
             </div>
             <div className="space-y-2">
-              <h3 className="text-xl font-bold text-foreground">No estimates found</h3>
+              <h3 className="text-xl font-bold text-foreground">No responses found</h3>
               <p className="text-[#94A3B8] max-w-sm mx-auto">
-                You haven't created any estimates yet. Click the button below to start your first proposal.
+                You haven&apos;t created any responses yet. Click the button below to start your first proposal.
               </p>
             </div>
             <NewProjectModal />

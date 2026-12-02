@@ -50,7 +50,25 @@ export function getDb() {
         // Idempotent scope ingestion deduplication keys & traceability
         try { db.exec("ALTER TABLE wbs_components ADD COLUMN scope_source_key TEXT"); } catch (_) {}
         try { db.exec("ALTER TABLE wbs_components ADD COLUMN source_requirement_ids TEXT DEFAULT '[]'"); } catch (_) {}
+        try { db.exec("ALTER TABLE projects ADD COLUMN review_notes TEXT"); } catch (_) {}
+        try { db.exec("ALTER TABLE estimate_versions ADD COLUMN created_by TEXT"); } catch (_) {}
+        try { db.exec("ALTER TABLE estimate_versions ADD COLUMN summary_json TEXT"); } catch (_) {}
         try { db.exec("ALTER TABLE assumptions ADD COLUMN scope_source_key TEXT"); } catch (_) {}
+        const assumptionGovernanceMigrations = [
+          "ALTER TABLE assumptions ADD COLUMN source TEXT",
+          "ALTER TABLE assumptions ADD COLUMN source_requirement_ids TEXT DEFAULT '[]'",
+          "ALTER TABLE assumptions ADD COLUMN related_wbs_ids TEXT DEFAULT '[]'",
+          "ALTER TABLE assumptions ADD COLUMN customer_response TEXT",
+          "ALTER TABLE assumptions ADD COLUMN estimate_impact TEXT DEFAULT 'none'",
+          "ALTER TABLE assumptions ADD COLUMN schedule_impact TEXT DEFAULT 'none'",
+          "ALTER TABLE assumptions ADD COLUMN commercial_impact TEXT DEFAULT 'none'",
+          "ALTER TABLE assumptions ADD COLUMN proposal_impact TEXT DEFAULT 'none'",
+          "ALTER TABLE assumptions ADD COLUMN notes TEXT",
+          "ALTER TABLE assumptions ADD COLUMN updated_at DATETIME",
+        ];
+        for (const sql of assumptionGovernanceMigrations) {
+          try { db.exec(sql); } catch (_) {}
+        }
 
         // Tax configuration for commercials
         const taxMigrations = [
@@ -203,6 +221,87 @@ export function getDb() {
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
             UNIQUE(project_id, section_key)
+          )
+        `);
+
+        // Phase 3: Immutable AI Usage & Cost Telemetry table
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS ai_usage_events (
+            id TEXT PRIMARY KEY,
+            project_id TEXT,
+            workflow TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            section_key TEXT,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            total_tokens INTEGER,
+            usage_source TEXT NOT NULL DEFAULT 'unavailable',
+            elapsed_ms INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 1,
+            result TEXT NOT NULL,
+            error_category TEXT,
+            cached INTEGER NOT NULL DEFAULT 0,
+            regenerated INTEGER NOT NULL DEFAULT 0,
+            estimated_input_cost REAL,
+            estimated_output_cost REAL,
+            estimated_total_cost REAL,
+            pricing_snapshot_json TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+          )
+        `);
+
+        // Phase 3: Configurable Model Pricing table
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS ai_model_pricing (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            effective_date TEXT NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            input_price_per_million REAL NOT NULL,
+            output_price_per_million REAL NOT NULL,
+            notes TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(provider, model, effective_date)
+          )
+        `);
+
+        // Phase 3: Project-level Human Presales Baseline & Review Timer table
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS presales_productivity_baselines (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL UNIQUE,
+            manual_presales_hours REAL,
+            human_loaded_hourly_rate REAL,
+            assisted_review_hours REAL,
+            review_timer_minutes REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            notes TEXT,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+          )
+        `);
+
+        // Phase 4: Immutable Response Approval History table
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS response_approvals (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            approved_by TEXT NOT NULL,
+            approved_at DATETIME NOT NULL,
+            approval_note TEXT,
+            approval_context_hash TEXT NOT NULL,
+            reopened_by TEXT,
+            reopened_at DATETIME,
+            reopen_reason TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
           )
         `);
 

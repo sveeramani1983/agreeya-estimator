@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useUser } from "@clerk/nextjs"
 import {
@@ -9,13 +10,7 @@ import {
   Home,
   DollarSign,
   BarChart2,
-  Brain,
-  FileSearch,
-  Award,
-  PenLine,
-  TrendingUp,
   Activity,
-  GitBranch,
   LayoutDashboard,
   Target,
   Users,
@@ -26,7 +21,6 @@ import {
   SidebarContent,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -42,7 +36,7 @@ const navMain = [
     icon: Home,
   },
   {
-    title: "Estimates",
+    title: "Responses",
     url: "/projects",
     icon: Folder,
   },
@@ -78,14 +72,6 @@ const navMain = [
   },
 ]
 
-const navIntelligence = [
-  {
-    title: "Scope & RFP Analyzer",
-    url: "/intelligence/rfp-analyzer",
-    icon: FileSearch,
-  },
-]
-
 const navTracker = [
   { title: "Dashboard",          url: "/tracker",            icon: LayoutDashboard },
   { title: "Active Projects",    url: "/tracker/projects",   icon: Folder          },
@@ -101,12 +87,10 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const displayName = user?.fullName ?? "Loading..."
   const displayRole = user?.primaryEmailAddress?.emailAddress ?? ""
 
-  const isHome = pathname === "/"
   const isTracker = pathname.startsWith("/tracker")
 
   function isActive(url: string) {
     if (url === "/tracker") return pathname === "/tracker"
-    if (url === "/") return pathname === "/"
     return pathname.startsWith(url)
   }
 
@@ -126,56 +110,20 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   return (
     <Sidebar {...props} className="border-r-0">
       <SidebarHeader className="flex h-24 flex-col justify-center px-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1E56D0] p-2 text-white shadow-lg shadow-blue-900/20">
+        <Link href="/estimator" className="flex items-center gap-3 group">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1E56D0] p-2 text-white shadow-lg shadow-blue-900/20 group-hover:bg-blue-500 transition-colors">
             <Box className="h-6 w-6" />
           </div>
           <div className="flex flex-col">
             <span className="text-lg font-black tracking-tight text-white leading-tight">SKYNET 1.0</span>
             <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest leading-none mt-0.5 px-1.5 py-0.5 border border-zinc-800 rounded bg-zinc-900 w-fit">Beta</span>
           </div>
-        </div>
+        </Link>
       </SidebarHeader>
 
       <SidebarContent className="px-3 py-6 bg-[#1A1C23]">
-        {/* ── Home link ── */}
-        <SidebarMenu className="mb-3">
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              tooltip="Home"
-              className={itemClass(isHome)}
-              render={<a href="/" />}
-            >
-              <Home className={iconClass(isHome)} />
-              <span className="text-[13px] ml-1">Home</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-
-        {/* ── App switcher ── */}
-        <div className="flex items-center gap-1 bg-[#111318] rounded-xl p-1 mb-5">
-          <a
-            href="/estimator"
-            className={cn(
-              "flex-1 text-center text-[11px] font-bold py-1.5 rounded-lg transition-all",
-              !isTracker && !isHome ? "bg-[#1E56D0] text-white shadow-sm" : "text-zinc-500 hover:text-zinc-300"
-            )}
-          >
-            ESTIMATOR
-          </a>
-          <a
-            href="/tracker"
-            className={cn(
-              "flex-1 text-center text-[11px] font-bold py-1.5 rounded-lg transition-all",
-              isTracker ? "bg-[#1E56D0] text-white shadow-sm" : "text-zinc-500 hover:text-zinc-300"
-            )}
-          >
-            TRACKER
-          </a>
-        </div>
-
         {isTracker ? (
-          /* ── Tracker navigation ── */
+          /* ── Tracker navigation (preserved for direct /tracker routes) ── */
           <SidebarGroup className="p-0">
             <SidebarGroupContent>
               <SidebarMenu className="gap-1.5">
@@ -198,56 +146,28 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             </SidebarGroupContent>
           </SidebarGroup>
         ) : (
-          <>
-            {/* ── Estimator main navigation ── */}
-            <SidebarGroup className="p-0">
-              <SidebarGroupContent>
-                <SidebarMenu className="gap-1.5">
-                  {navMain.map((item) => {
-                    const active = isActive(item.url)
-                    return (
-                      <SidebarMenuItem key={item.title}>
-                        <SidebarMenuButton
-                          tooltip={item.title}
-                          className={itemClass(active)}
-                          render={<a href={item.url} />}
-                        >
-                          <item.icon className={iconClass(active)} />
-                          <span className="text-[13px] ml-1">{item.title}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    )
-                  })}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-
-            {/* ── Skynet AI section ── */}
-            <SidebarGroup className="mt-8 p-0">
-              <SidebarGroupLabel className="flex items-center gap-2 px-3 text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-600 mb-2">
-                Skynet AI
-              </SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu className="gap-1.5">
-                  {navIntelligence.map((item) => {
-                    const active = isActive(item.url)
-                    return (
-                      <SidebarMenuItem key={item.title}>
-                        <SidebarMenuButton
-                          tooltip={item.title}
-                          className={itemClass(active)}
-                          render={<a href={item.url} />}
-                        >
-                          <item.icon className={iconClass(active)} />
-                          <span className="text-[13px] ml-1">{item.title}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    )
-                  })}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          </>
+          /* ── Estimator main navigation ── */
+          <SidebarGroup className="p-0">
+            <SidebarGroupContent>
+              <SidebarMenu className="gap-1.5">
+                {navMain.map((item) => {
+                  const active = isActive(item.url)
+                  return (
+                    <SidebarMenuItem key={item.title}>
+                      <SidebarMenuButton
+                        tooltip={item.title}
+                        className={itemClass(active)}
+                        render={<a href={item.url} />}
+                      >
+                        <item.icon className={iconClass(active)} />
+                        <span className="text-[13px] ml-1">{item.title}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
         )}
       </SidebarContent>
 

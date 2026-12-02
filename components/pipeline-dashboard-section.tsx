@@ -142,7 +142,7 @@ export function PipelineDashboardSection({ data }: Props) {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
-            label: "Total Pipeline",
+            label: "Total Active Pipeline",
             value: fmt(metrics.totalPipeline),
             sub: `${metrics.dealCount} active pursuit${metrics.dealCount !== 1 ? "s" : ""}`,
             icon: Target,
@@ -158,16 +158,16 @@ export function PipelineDashboardSection({ data }: Props) {
           {
             label: "Won This Year",
             value: fmt(metrics.wonRevenue),
-            sub: `${wonCount} deal${wonCount !== 1 ? "s" : ""} closed`,
+            sub: `${wonCount} pursuit${wonCount !== 1 ? "s" : ""} closed`,
             icon: Award,
             color: "text-green-400",
           },
           {
             label: "Win Rate YTD",
-            value: `${winRatePct}%`,
-            sub: totalDecided > 0 ? `${wonCount} of ${totalDecided} pursued` : "No decisions yet",
+            value: totalDecided > 0 ? `${winRatePct}%` : "No closed pursuits yet",
+            sub: totalDecided > 0 ? `${wonCount} of ${totalDecided} closed` : "Draft & Submitted excluded",
             icon: DollarSign,
-            color: winRatePct >= 50 ? "text-green-400" : winRatePct > 0 ? "text-amber-400" : "text-muted-foreground",
+            color: totalDecided === 0 ? "text-muted-foreground text-base" : winRatePct >= 50 ? "text-green-400" : winRatePct > 0 ? "text-amber-400" : "text-muted-foreground",
           },
         ].map(t => (
           <div key={t.label} className="rounded-lg border border-[#1E2D45] bg-[#0D1526] p-4">

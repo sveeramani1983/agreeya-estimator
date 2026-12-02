@@ -1,4 +1,4 @@
-import { getAllAssumptionsAndRisks } from "@/lib/actions"
+import { getAllAssumptionsAndRisks, getWBSComponents } from "@/lib/actions"
 import { RisksWorkspace } from "@/components/risks-workspace"
 
 export default async function RisksPage({
@@ -7,7 +7,16 @@ export default async function RisksPage({
   params: Promise<{ id: string }>
 }) {
   const { id } = await params
-  const items = await getAllAssumptionsAndRisks(id)
+  const [items, wbsComponents] = await Promise.all([
+    getAllAssumptionsAndRisks(id),
+    getWBSComponents(id),
+  ])
 
-  return <RisksWorkspace projectId={id} initialItems={items} />
+  return (
+    <RisksWorkspace
+      projectId={id}
+      initialItems={items}
+      wbsComponents={wbsComponents}
+    />
+  )
 }

@@ -10,6 +10,7 @@ import type {
   Assumption,
 } from "./types"
 import type { HighLevelSchedulePhase } from "./ai-schedule-helpers"
+import { isConfirmedAssumption, isOpenClarification } from "./risks-assumptions-helpers"
 
 export type ProposalSectionStatus =
   | "not_generated"
@@ -276,6 +277,7 @@ export function buildSectionContext(
     }))
 
   const sortedRisks = [...risks]
+    .filter((r) => r.status !== "resolved" && r.status !== "closed")
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((r) => ({
       id: r.id,
@@ -283,17 +285,53 @@ export function buildSectionContext(
       description: r.description,
       likelihood: r.likelihood,
       impact: r.impact,
+      riskScore: r.risk_score,
       mitigation: r.mitigation,
+      owner: r.owner,
       status: r.status,
+      commercialImpact: r.commercial_impact || "none",
+      scheduleImpact: r.schedule_impact || "none",
     }))
 
-  const sortedAssumptions = [...assumptions]
+  const confirmedAssumptions = [...assumptions]
+    .filter((a) => isConfirmedAssumption(a))
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((a) => ({
       id: a.id,
       title: a.title,
       description: a.description,
       category: a.category,
+      customerResponse: a.customer_response || null,
+      estimateImpact: a.estimate_impact || "none",
+      scheduleImpact: a.schedule_impact || "none",
+      commercialImpact: a.commercial_impact || "none",
+      proposalImpact: a.proposal_impact || "none",
+      sourceRequirementIds: a.source_requirement_ids || [],
+    }))
+
+  const openClarifications = [...assumptions]
+    .filter((a) => isOpenClarification(a))
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((a) => ({
+      id: a.id,
+      title: a.title,
+      description: a.description,
+      category: a.category,
+      note: "OPEN CLARIFICATION - NOT YET CONFIRMED BY CUSTOMER",
+      estimateImpact: a.estimate_impact || "none",
+      scheduleImpact: a.schedule_impact || "none",
+      commercialImpact: a.commercial_impact || "none",
+    }))
+
+  const sortedAssumptions = [...assumptions]
+    .filter((a) => a.status !== "rejected" && a.status !== "superseded")
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((a) => ({
+      id: a.id,
+      title: a.title,
+      description: a.description,
+      category: a.category,
+      status: a.status,
     }))
 
   const sortedMilestones = [...billingMilestones]
@@ -406,6 +444,10 @@ export function buildSectionContext(
     }
 
     case "delivery_approach": {
+      const scheduleGovernanceItems = [
+        ...sortedRisks.filter((r) => r.scheduleImpact === "medium" || r.scheduleImpact === "high"),
+        ...confirmedAssumptions.filter((a) => a.scheduleImpact === "medium" || a.scheduleImpact === "high"),
+      ]
       const contextData = {
         resources: sortedResources,
         overheadConfig: overheadConfig
@@ -421,6 +463,7 @@ export function buildSectionContext(
           startPeriod: p.startPeriod,
           endPeriod: p.endPeriod,
         })),
+        scheduleGovernanceItems,
       }
       return {
         contextHash: stableHash({ sectionKey, ...contextData }),
@@ -433,11 +476,15 @@ export function buildSectionContext(
     }
 
     case "delivery_schedule": {
+      const scheduleRisks = sortedRisks.filter(
+        (r) => r.scheduleImpact === "medium" || r.scheduleImpact === "high"
+      )
       const contextData = {
         durationValue: project.timeline_duration_value,
         durationUnit: project.timeline_duration_unit,
         tentativeStartDate: project.timeline_start,
         phases: sortedSchedulePhases,
+        scheduleRisks,
       }
       return {
         contextHash: stableHash({ sectionKey, ...contextData }),
@@ -462,13 +509,17 @@ export function buildSectionContext(
       const scheduleDeps = sortedSchedulePhases.flatMap((p) => p.dependencies)
       const customerResp = sortedSchedulePhases.flatMap((p) => p.customerResponsibilities)
       const contextData = {
-        assumptions: sortedAssumptions,
+        confirmedAssumptions,
+        openClarificationsNeedingConfirmation: openClarifications,
         scheduleDependencies: scheduleDeps,
         customerResponsibilities: customerResp,
       }
       return {
         contextHash: stableHash({ sectionKey, ...contextData }),
-        groundingRefs: sortedAssumptions.map((a) => a.title),
+        groundingRefs: [
+          ...confirmedAssumptions.map((a) => `Confirmed: ${a.title}`),
+          ...openClarifications.map((c) => `Open Clarification: ${c.title}`),
+        ],
         contextData,
       }
     }
@@ -485,6 +536,10 @@ export function buildSectionContext(
     }
 
     case "commercials_milestones": {
+      const commercialGovernanceItems = [
+        ...sortedRisks.filter((r) => r.commercialImpact === "medium" || r.commercialImpact === "high"),
+        ...confirmedAssumptions.filter((a) => a.commercialImpact === "medium" || a.commercialImpact === "high"),
+      ]
       const contextData = {
         totalCost,
         finalEstimatedHours,
@@ -497,6 +552,7 @@ export function buildSectionContext(
             }
           : null,
         milestones: sortedMilestones,
+        commercialGovernanceItems,
       }
       return {
         contextHash: stableHash({ sectionKey, ...contextData }),
