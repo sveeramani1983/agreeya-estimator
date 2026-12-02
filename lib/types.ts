@@ -83,6 +83,8 @@ export interface Project {
   vertical?: ProjectVertical | null;
   service_line?: ServiceLine | null;
   scope_draft_text?: string | null;
+  archived_at?: string | null;
+  archived_by?: string | null;
   review_notes?: string | null;
 }
 

@@ -51,6 +51,8 @@ export function getDb() {
         try { db.exec("ALTER TABLE wbs_components ADD COLUMN scope_source_key TEXT"); } catch (_) {}
         try { db.exec("ALTER TABLE wbs_components ADD COLUMN source_requirement_ids TEXT DEFAULT '[]'"); } catch (_) {}
         try { db.exec("ALTER TABLE projects ADD COLUMN review_notes TEXT"); } catch (_) {}
+        try { db.exec("ALTER TABLE projects ADD COLUMN archived_at TEXT"); } catch (_) {}
+        try { db.exec("ALTER TABLE projects ADD COLUMN archived_by TEXT"); } catch (_) {}
         try { db.exec("ALTER TABLE estimate_versions ADD COLUMN created_by TEXT"); } catch (_) {}
         try { db.exec("ALTER TABLE estimate_versions ADD COLUMN summary_json TEXT"); } catch (_) {}
         try { db.exec("ALTER TABLE assumptions ADD COLUMN scope_source_key TEXT"); } catch (_) {}

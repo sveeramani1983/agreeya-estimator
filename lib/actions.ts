@@ -131,10 +131,11 @@ function getAuthoritativePortfolioFinancials(
   return result;
 }
 
-export async function getProjects() {
+export async function getProjects(options?: { includeArchived?: boolean }) {
   try {
     const db = getDb();
     const financialsMap = getAuthoritativePortfolioFinancials(db);
+    const whereClause = options?.includeArchived ? "" : "WHERE p.archived_at IS NULL";
     const projects = db.prepare(`
       SELECT
         p.*,
@@ -147,6 +148,7 @@ export async function getProjects() {
         ), 0) as resource_hours_loaded
       FROM projects p
       LEFT JOIN wbs_components w ON p.id = w.project_id
+      ${whereClause}
       GROUP BY p.id
       ORDER BY p.updated_at DESC
     `).all() as any[];
@@ -264,29 +266,105 @@ export async function updateProject(id: string, updates: Partial<Project>) {
 export async function deleteProject(id: string) {
   try {
     const db = getDb();
-    db.prepare("DELETE FROM projects WHERE id = ?").run(id);
-    revalidatePath("/projects");
-    revalidatePath("/estimator");
-    revalidatePath("/pipeline");
+    const runDelete = db.transaction(() => {
+      const project = db
+        .prepare("SELECT id, name, status, archived_at FROM projects WHERE id = ?")
+        .get(id) as { id: string; name: string; status: string; archived_at: string | null } | undefined;
+
+      if (!project) {
+        throw new Error("Response not found.");
+      }
+      if (project.status !== "draft") {
+        throw new Error("Only Draft responses can be permanently deleted. Use Archive Response instead.");
+      }
+
+      const trackerLink = db
+        .prepare("SELECT id FROM tracker_projects WHERE project_id = ? LIMIT 1")
+        .get(id) as { id: string } | undefined;
+      if (trackerLink) {
+        throw new Error("This response is linked to an active delivery record and cannot be deleted. Use Archive Response instead.");
+      }
+
+      // Explicitly remove rfp_analyses (FK uses ON DELETE SET NULL) so no orphan rows remain
+      db.prepare("DELETE FROM rfp_analyses WHERE project_id = ?").run(id);
+      // Cascades project-owned WBS, overhead, resources, commercials, schedule, assumptions, proposals, approvals, versions, and AI usage events
+      db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    });
+
+    runDelete();
+    try {
+      revalidatePath("/projects");
+      revalidatePath("/estimator");
+      revalidatePath("/pipeline");
+    } catch {}
   } catch (error) {
-    console.error("Failed to delete project:", error);
+    console.error("Failed to delete response:", error);
+    throw error;
+  }
+}
+
+export async function archiveResponse(id: string, archivedBy?: string | null) {
+  try {
+    const db = getDb();
+    const project = db.prepare("SELECT id FROM projects WHERE id = ?").get(id) as { id: string } | undefined;
+    if (!project) {
+      throw new Error("Response not found.");
+    }
+    db.prepare(
+      "UPDATE projects SET archived_at = CURRENT_TIMESTAMP, archived_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+    ).run(archivedBy ?? null, id);
+
+    try {
+      revalidatePath("/projects");
+      revalidatePath("/estimator");
+      revalidatePath("/pipeline");
+      revalidatePath(`/projects/${id}`);
+    } catch {}
+  } catch (error) {
+    console.error("Failed to archive response:", error);
+    throw error;
+  }
+}
+
+export async function restoreArchivedResponse(id: string) {
+  try {
+    const db = getDb();
+    const project = db.prepare("SELECT id FROM projects WHERE id = ?").get(id) as { id: string } | undefined;
+    if (!project) {
+      throw new Error("Response not found.");
+    }
+    db.prepare(
+      "UPDATE projects SET archived_at = NULL, archived_by = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+    ).run(id);
+
+    try {
+      revalidatePath("/projects");
+      revalidatePath("/estimator");
+      revalidatePath("/pipeline");
+      revalidatePath(`/projects/${id}`);
+    } catch {}
+  } catch (error) {
+    console.error("Failed to restore response:", error);
     throw error;
   }
 }
 
 /**
  * Portfolio KPI summary for Response Dashboard and Responses list.
- * - totalProjects: total response records across all statuses
- * - activeEstimates: active responses with status IN ('draft', 'submitted')
- * - draftResponses / submittedResponses: breakdown of active responses
- * - wonProjects: won pursuits (status = 'won')
- * - totalValue: Active Pipeline Value = SUM(authoritative quotedPrice) for status IN ('draft', 'submitted')
+ * Excludes archived responses (`archived_at IS NULL`).
+ * - totalProjects: non-archived response records across all statuses
+ * - activeEstimates: non-archived active responses with status IN ('draft', 'submitted')
+ * - draftResponses / submittedResponses: breakdown of active non-archived responses
+ * - wonProjects: non-archived won pursuits (status = 'won')
+ * - totalValue: Active Pipeline Value = SUM(authoritative quotedPrice) for non-archived status IN ('draft', 'submitted')
  */
 export async function getProjectStats() {
   try {
     const db = getDb();
     const financialsMap = getAuthoritativePortfolioFinancials(db);
-    const rows = db.prepare("SELECT id, status FROM projects").all() as Array<{ id: string; status: string }>;
+    const rows = db
+      .prepare("SELECT id, status FROM projects WHERE archived_at IS NULL")
+      .all() as Array<{ id: string; status: string }>;
 
     let draftResponses = 0;
     let submittedResponses = 0;
@@ -3585,11 +3663,14 @@ export async function getPipelineData(): Promise<PipelineData> {
       quoted_price: financialsMap.get(p.id)?.quotedPrice ?? 0,
     }));
 
+  // Active Pipeline excludes archived responses (`archived_at IS NULL`).
+  // Historical Won/Lost records remain included even if archived so Win/Loss history is preserved.
   const pipeline = attachQuotedPrice(
     db.prepare(`
       SELECT p.*
       FROM projects p
       WHERE p.status IN ('draft', 'submitted')
+        AND p.archived_at IS NULL
       ORDER BY p.updated_at DESC
     `).all() as any[],
     50

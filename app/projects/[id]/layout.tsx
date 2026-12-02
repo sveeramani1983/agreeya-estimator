@@ -2,6 +2,7 @@ import { getProject, getAssumptionCounts } from "@/lib/actions"
 import { notFound } from "next/navigation"
 import { ProjectTabs } from "@/components/project-tabs"
 import { ProjectStatusControl } from "@/components/project-status-control"
+import { ResponseLifecycleMenu } from "@/components/response-lifecycle-menu"
 import { ProjectHeader } from "@/components/project-header"
 import {
   Breadcrumb,
@@ -83,11 +84,17 @@ export default async function ProjectLayout({
               </div>
             )}
           </div>
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <ProjectStatusControl
               projectId={id}
               project={project}
               currentQuotedPrice={project.total_cost ?? 0}
+            />
+            <ResponseLifecycleMenu
+              projectId={id}
+              projectName={project.name}
+              status={project.status}
+              archivedAt={project.archived_at}
             />
           </div>
         </div>

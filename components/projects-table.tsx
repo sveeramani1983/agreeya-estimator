@@ -5,10 +5,11 @@ import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { 
   MoreHorizontal, 
-  Edit, 
   Copy, 
   Trash2, 
-  FileSearch,
+  Archive,
+  RotateCcw,
+  ExternalLink,
   ArrowUpDown,
   Search
 } from "lucide-react"
@@ -53,12 +54,13 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { toast } from "sonner"
-import { deleteProject, duplicateProject, getProjectSummaryData } from "@/lib/actions"
+import { deleteProject, duplicateProject, archiveResponse, restoreArchivedResponse, getProjectSummaryData } from "@/lib/actions"
 import { Project, ProjectStatus } from "@/lib/types"
 
 interface ProjectsTableProps {
   initialProjects: (Project & { quoted_price?: number })[]
   readinessMap?: Record<string, string>
+  currentUserName?: string | null
 }
 
 const readinessColors: Record<string, string> = {
@@ -76,11 +78,16 @@ const statusColors: Record<ProjectStatus, string> = {
   lost: "bg-red-900/30 text-red-300 border-red-800/50",
 }
 
-export function ProjectsTable({ initialProjects, readinessMap = {} }: ProjectsTableProps) {
+export function ProjectsTable({ initialProjects, readinessMap = {}, currentUserName = null }: ProjectsTableProps) {
   const [projects, setProjects] = useState(initialProjects)
   const [search, setSearch] = useState("")
+  const [archiveFilter, setArchiveFilter] = useState<"active" | "archived" | "all">("active")
   const [sortConfig, setSortConfig] = useState<{ key: keyof Project; direction: 'asc' | 'desc' } | null>(null)
-  const [projectToDelete, setProjectToDelete] = useState<string | null>(null)
+  const [projectToDelete, setProjectToDelete] = useState<(Project & { quoted_price?: number }) | null>(null)
+  const [deleteConfirmText, setDeleteConfirmText] = useState("")
+  const [deleting, setDeleting] = useState(false)
+  const [projectToArchive, setProjectToArchive] = useState<(Project & { quoted_price?: number }) | null>(null)
+  const [archiving, setArchiving] = useState(false)
   const [selectedProject, setSelectedProject] = useState<Project | null>(null)
   const [summaryData, setSummaryData] = useState<{ baseHours: number, contingencyAndOverhead: number, finalCost: number } | null>(null)
   const [loadingSummary, setLoadingSummary] = useState(false)
@@ -120,29 +127,70 @@ export function ProjectsTable({ initialProjects, readinessMap = {} }: ProjectsTa
     return 0
   })
 
-  const filteredProjects = sortedProjects.filter(
-    (p) => 
-      p.name.toLowerCase().includes(search.toLowerCase()) || 
+  const activeCount = projects.filter(p => !p.archived_at).length
+  const archivedCount = projects.filter(p => Boolean(p.archived_at)).length
+
+  const filteredProjects = sortedProjects.filter((p) => {
+    const matchesArchive =
+      archiveFilter === "all"
+        ? true
+        : archiveFilter === "archived"
+        ? Boolean(p.archived_at)
+        : !p.archived_at
+    const matchesSearch =
+      p.name.toLowerCase().includes(search.toLowerCase()) ||
       (p.client_name ?? "").toLowerCase().includes(search.toLowerCase())
-  )
+    return matchesArchive && matchesSearch
+  })
 
   const handleDelete = async () => {
-    if (!projectToDelete) return
+    if (!projectToDelete || deleteConfirmText.trim() !== "DELETE") return
+    setDeleting(true)
     try {
-      await deleteProject(projectToDelete)
-      setProjects(projects.filter(p => p.id !== projectToDelete))
-      toast.success("Project deleted successfully")
-    } catch (error) {
-      toast.error("Failed to delete project")
-    } finally {
+      await deleteProject(projectToDelete.id)
+      setProjects(projects.filter(p => p.id !== projectToDelete.id))
+      toast.success("Response deleted permanently")
       setProjectToDelete(null)
+      setDeleteConfirmText("")
+      router.refresh()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete response")
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const handleArchive = async () => {
+    if (!projectToArchive) return
+    setArchiving(true)
+    try {
+      await archiveResponse(projectToArchive.id, currentUserName)
+      setProjects(projects.map(p => p.id === projectToArchive.id ? { ...p, archived_at: new Date().toISOString(), archived_by: currentUserName } : p))
+      toast.success("Response archived")
+      setProjectToArchive(null)
+      router.refresh()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to archive response")
+    } finally {
+      setArchiving(false)
+    }
+  }
+
+  const handleRestore = async (project: Project & { quoted_price?: number }) => {
+    try {
+      await restoreArchivedResponse(project.id)
+      setProjects(projects.map(p => p.id === project.id ? { ...p, archived_at: null, archived_by: null } : p))
+      toast.success("Response restored")
+      router.refresh()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to restore response")
     }
   }
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2 max-w-sm">
-        <div className="relative w-full">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative w-full max-w-sm">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
             placeholder="Search responses or clients..."
@@ -150,6 +198,28 @@ export function ProjectsTable({ initialProjects, readinessMap = {} }: ProjectsTa
             onChange={(e) => setSearch(e.target.value)}
             className="pl-8"
           />
+        </div>
+        <div className="inline-flex items-center rounded-lg border border-[#1E2D45] bg-[#0D1526] p-1 gap-1">
+          {(
+            [
+              { key: "active", label: `Active (${activeCount})` },
+              { key: "archived", label: `Archived (${archivedCount})` },
+              { key: "all", label: `All (${projects.length})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setArchiveFilter(tab.key)}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                archiveFilter === tab.key
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -209,9 +279,16 @@ export function ProjectsTable({ initialProjects, readinessMap = {} }: ProjectsTa
                     )}
                   </TableCell>
                   <TableCell>
-                    <Badge variant="outline" className={statusColors[project.status]}>
-                      {project.status.charAt(0).toUpperCase() + project.status.slice(1)}
-                    </Badge>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Badge variant="outline" className={statusColors[project.status]}>
+                        {project.status.charAt(0).toUpperCase() + project.status.slice(1)}
+                      </Badge>
+                      {project.archived_at && (
+                        <Badge variant="outline" className="bg-zinc-800/50 text-zinc-300 border-zinc-700">
+                          Archived
+                        </Badge>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline" className={readinessColors[readiness] ?? readinessColors["Not Ready"]}>
@@ -235,35 +312,50 @@ export function ProjectsTable({ initialProjects, readinessMap = {} }: ProjectsTa
                       <DropdownMenuContent align="end">
                         <DropdownMenuGroup>
                           <DropdownMenuLabel>Actions</DropdownMenuLabel>
-                          <DropdownMenuItem onClick={() => router.push(`/projects/${project.id}/estimate`)}>
-                            <Edit className="mr-2 h-4 w-4" /> Edit
+                          <DropdownMenuItem onClick={() => router.push(`/projects/${project.id}/review`)}>
+                            <ExternalLink className="mr-2 h-4 w-4" /> Open
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleViewSummary(project)}>
-                            <FileSearch className="mr-2 h-4 w-4" /> View Review
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={async () => {
-                            const toastId = toast.loading("Duplicating estimate…")
-                            try {
-                              const { id } = await duplicateProject(project.id)
-                              toast.dismiss(toastId)
-                              toast.success("Estimate duplicated")
-                              router.push(`/projects/${id}/estimate`)
-                            } catch {
-                              toast.error("Failed to duplicate estimate", { id: toastId })
-                            }
-                          }}>
-                            <Copy className="mr-2 h-4 w-4" /> Duplicate
-                          </DropdownMenuItem>
+                          {!project.archived_at && (
+                            <DropdownMenuItem onClick={async () => {
+                              const toastId = toast.loading("Duplicating response…")
+                              try {
+                                const { id } = await duplicateProject(project.id)
+                                toast.dismiss(toastId)
+                                toast.success("Response duplicated")
+                                router.push(`/projects/${id}/estimate`)
+                              } catch {
+                                toast.error("Failed to duplicate response", { id: toastId })
+                              }
+                            }}>
+                              <Copy className="mr-2 h-4 w-4" /> Duplicate
+                            </DropdownMenuItem>
+                          )}
+                          {project.archived_at ? (
+                            <DropdownMenuItem onClick={() => handleRestore(project)}>
+                              <RotateCcw className="mr-2 h-4 w-4" /> Restore Response
+                            </DropdownMenuItem>
+                          ) : (
+                            <DropdownMenuItem onClick={() => setProjectToArchive(project)}>
+                              <Archive className="mr-2 h-4 w-4" /> Archive Response
+                            </DropdownMenuItem>
+                          )}
                         </DropdownMenuGroup>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuGroup>
-                          <DropdownMenuItem 
-                            className="text-red-600 focus:text-red-600"
-                            onClick={() => setProjectToDelete(project.id)}
-                          >
-                            <Trash2 className="mr-2 h-4 w-4" /> Delete
-                          </DropdownMenuItem>
-                        </DropdownMenuGroup>
+                        {!project.archived_at && project.status === "draft" && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuGroup>
+                              <DropdownMenuItem
+                                className="text-red-500 focus:text-red-500"
+                                onClick={() => {
+                                  setDeleteConfirmText("")
+                                  setProjectToDelete(project)
+                                }}
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" /> Delete Response
+                              </DropdownMenuItem>
+                            </DropdownMenuGroup>
+                          </>
+                        )}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </TableCell>
@@ -281,19 +373,76 @@ export function ProjectsTable({ initialProjects, readinessMap = {} }: ProjectsTa
         </Table>
       </div>
 
-      <AlertDialog open={!!projectToDelete} onOpenChange={(open) => !open && setProjectToDelete(null)}>
-        <AlertDialogContent>
+      <AlertDialog
+        open={!!projectToDelete}
+        onOpenChange={(open) => {
+          if (!open) {
+            setProjectToDelete(null)
+            setDeleteConfirmText("")
+          }
+        }}
+      >
+        <AlertDialogContent className="border-[#1E2D45] bg-[#111827]">
           <AlertDialogHeader>
-            <AlertDialogTitle>Are you absolutely sure?</AlertDialogTitle>
+            <AlertDialogTitle>Delete “{projectToDelete?.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              This action cannot be undone. This will permanently delete the project
-              and all its estimation data.
+              This permanently removes the working response and its related response data:
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-3 text-sm text-muted-foreground">
+            <ul className="list-disc pl-5 space-y-1 text-xs">
+              <li>Scope analysis</li>
+              <li>WBS / estimate</li>
+              <li>Overhead configuration</li>
+              <li>Resource plan</li>
+              <li>Commercials</li>
+              <li>Schedule</li>
+              <li>Risks &amp; Assumptions</li>
+              <li>Proposal drafts</li>
+              <li>Review state</li>
+              <li>Versions</li>
+            </ul>
+            <div className="pt-2 space-y-1.5">
+              <label className="block text-xs font-semibold text-foreground">
+                Type DELETE to confirm
+              </label>
+              <Input
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="DELETE"
+                className="font-mono"
+              />
+            </div>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleting || deleteConfirmText.trim() !== "DELETE"}
+              onClick={handleDelete}
+            >
+              {deleting ? "Deleting..." : "Delete Response"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={!!projectToArchive}
+        onOpenChange={(open) => !open && setProjectToArchive(null)}
+      >
+        <AlertDialogContent className="border-[#1E2D45] bg-[#111827]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Archive “{projectToArchive?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This Response will be removed from active work lists but retained for reporting and history.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-red-600 hover:bg-red-700 text-white">
-              Delete
+            <AlertDialogCancel disabled={archiving}>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={handleArchive} disabled={archiving}>
+              {archiving ? "Archiving..." : "Archive"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

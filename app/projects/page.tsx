@@ -1,3 +1,4 @@
+import { currentUser } from "@clerk/nextjs/server"
 import { getProjects, getProjectStats, getReviewApprovalBundle } from "@/lib/actions"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Folder, Activity, CheckCircle2, DollarSign } from "lucide-react"
@@ -5,10 +6,12 @@ import { ProjectsTable } from "@/components/projects-table"
 import { NewProjectModal } from "@/components/new-project-modal"
 
 export default async function ProjectsPage() {
-  const [projects, stats] = await Promise.all([
-    getProjects(),
+  const [projects, stats, user] = await Promise.all([
+    getProjects({ includeArchived: true }),
     getProjectStats(),
+    currentUser(),
   ])
+  const currentUserName = user?.fullName ?? user?.primaryEmailAddress?.emailAddress ?? "Estimator"
 
   const readinessEntries = await Promise.all(
     projects.map(async (p) => {
@@ -80,7 +83,7 @@ export default async function ProjectsPage() {
       </div>
       
       {projects.length > 0 ? (
-        <ProjectsTable initialProjects={projects} readinessMap={readinessMap} />
+        <ProjectsTable initialProjects={projects} readinessMap={readinessMap} currentUserName={currentUserName} />
       ) : (
         <Card className="border-2 border-dashed border-[#1E2D45] shadow-none bg-[#111827]">
           <CardContent className="flex flex-col items-center justify-center min-h-[400px] text-center space-y-6">
